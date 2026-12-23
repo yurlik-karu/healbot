@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v93-range-spell"
+HealBot_SecurePanel.VERSION = "v106-cleanup-dbg"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -87,6 +87,9 @@ local function MakeVisualButton(parent)
     mb:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
     mb:EnableMouse(false)
     mb:Hide()
+    -- Draw the mana strip ABOVE the HP bar so they can never occlude each other
+    -- (both are StatusBars on the same parent; an explicit higher level wins).
+    mb:SetFrameLevel(hb:GetFrameLevel() + 1)
     f.mb = mb
 
     -- Overlay frame created AFTER the statusbars so it (and its child textures)
@@ -230,6 +233,67 @@ local function HBSD_InHealRange(unit)
     return nil
 end
 
+-- The class resurrection spell (priest Resurrection / druid Revive / paladin
+-- Redemption / shaman Ancestral Spirit). Built directly from the localization
+-- constants by class -- HealBot's SmartCast_Res is only populated after its own
+-- init and can be nil here, so we don't rely on it. Cached; recomputed if the
+-- class changes. Returns nil for classes with no resurrection.
+local hbsdResSpell, hbsdResClass
+local function HBSD_ResSpell()
+    local cls = rawget(_G, "HealBot_PlayerClassEN") or (select(2, UnitClass("player")))
+    if hbsdResSpell and hbsdResClass == cls then return hbsdResSpell end
+    hbsdResClass = cls
+    local g = rawget
+    local sp
+    if cls and strsub(cls, 1, 4) == "PRIE" then sp = g(_G, "HEALBOT_RESURRECTION")
+    elseif cls and strsub(cls, 1, 4) == "DRUI" then sp = g(_G, "HEALBOT_REVIVE")
+    elseif cls and strsub(cls, 1, 4) == "PALA" then sp = g(_G, "HEALBOT_REDEMPTION")
+    elseif cls and strsub(cls, 1, 4) == "SHAM" then sp = g(_G, "HEALBOT_ANCESTRALSPIRIT")
+    else sp = nil end
+    if not (sp and sp ~= "") then sp = nil end
+    hbsdResSpell = sp
+    return sp
+end
+
+-- "Being resurrected" detection: reuse HealBot's own authoritative tracker
+-- (HealBot_Ressing, populated via its healer comms + its own casts). The 3.3.5
+-- combat log can't reveal other players' res casts in time (SPELL_CAST_START
+-- isn't broadcast for others and SUCCESS arrives after the target is alive),
+-- so HealBot's cross-healer comms is the only reliable source.
+-- GUID -> expiry time for the player's OWN in-flight resurrection cast. The
+-- 3.3.5 combat log broadcasts SPELL_CAST_START for our own spells, so we can
+-- flag the target ourselves; other healers are covered by HealBot's comms.
+local ownRes = {}
+local ownMassResExpiry = 0
+local lastResCast = "none"
+local RES_SPELL_IDS = { [2006] = true, [50769] = true, [7328] = true, [2008] = true }
+local MASS_RES_SPELL_ID = 21204  -- Mass Resurrection (priest)
+
+local function HBSD_BeingRessd(unit)
+    if not UnitIsDeadOrGhost then return false end
+    if not (UnitIsDeadOrGhost(unit) and not (UnitIsFeignDeath and UnitIsFeignDeath(unit))) then return false end
+    -- Another healer running HealBot: broadcast via its CTRA comms tracker.
+    if HealBot_RetHealBot_Ressing and HealBot_UnitGUID then
+        local g = HealBot_UnitGUID(unit)
+        if g then
+            local ok, r = pcall(HealBot_RetHealBot_Ressing, g)
+            if ok and r ~= nil and r ~= false then return true end
+        end
+    end
+    -- Mass resurrection (AoE, no destGUID): flag every dead friendly briefly.
+    if ownMassResExpiry > GetTime() then return true end
+    -- Our own in-flight single-target res cast (short-lived, set by the
+    -- combat-log frame).
+    if HealBot_UnitGUID then
+        local g = HealBot_UnitGUID(unit)
+        local exp = g and ownRes[g]
+        if exp then
+            if exp > GetTime() then return true else ownRes[g] = nil end
+        end
+    end
+    return false
+end
+
 -- Power-bar color by power type (mirrors HealBot_Action_GetManaBarCol).
 -- Declared BEFORE SyncVisual (its only caller) so the local resolves.
 local function PowerColor(unit)
@@ -349,6 +413,26 @@ local function ScanStealables(unit)
         i = i + 1
     end
     return out
+end
+
+-- Resolve an aura's icon texture LIVE from the unit's own buff/debuff list by
+-- name. HealBot's cached HealBot_Icon_Texture is populated lazily and can be
+-- empty/stale for auras cast by OTHER players (their HoTs are tracked but the
+-- texture was never cached), which left a count with no icon. Querying the
+-- actual aura returns the correct texture on this client.
+local function HBSD_LiveAuraTex(unit, name)
+    if not (unit and name and UnitAura) then return nil end
+    for filter = 1, 2 do
+        local fType = (filter == 1) and "HELPFUL" or "HARMFUL"
+        local i = 1
+        while true do
+            local n, _, tex = UnitAura(unit, i, fType)
+            if not n then break end
+            if n == name then return tex end
+            i = i + 1
+        end
+    end
+    return nil
 end
 
 -- Bar color for a dispellable debuff type, from the user's CDCBarColour config.
@@ -578,7 +662,24 @@ local function SyncVisual(vb, secureBtn)
     end
     vb._dimmed = (inRange == false and not vb.isEnemy)
 
-    vb.nm:SetTextColor(1, 1, 1)
+    -- Name color for dead friendlies (mirrors the classic panel): green while
+    -- being resurrected, red when a resurrection is available, dark red for a
+    -- ghost (can't be ressed yet). Living units keep the white name.
+    local beingRes = HBSD_BeingRessd(unit)
+    vb._beingRes = beingRes
+    local deadFriendly = (not vb.isEnemy) and UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit)
+        and not (UnitIsFeignDeath and UnitIsFeignDeath(unit))
+    if beingRes then
+        vb.nm:SetTextColor(0.2, 1, 0.2)
+    elseif deadFriendly then
+        if UnitIsGhost and UnitIsGhost(unit) == 1 then
+            vb.nm:SetTextColor(0.8, 0, 0)
+        else
+            vb.nm:SetTextColor(1, 0.2, 0.2)
+        end
+    else
+        vb.nm:SetTextColor(1, 1, 1)
+    end
     vb.pc:SetTextColor(1, 1, 1)
     vb.pc:SetText(HBSD_FormatHealth(hp, maxhp))
     vb.hb:SetMinMaxValues(0, maxhp)
@@ -615,11 +716,13 @@ local function SyncVisual(vb, secureBtn)
         local mr, mg, mb = PowerColor(unit)
         vb.mb:SetStatusBarColor(mr, mg, mb, 0.9)
         vb.mb:Show()
-        -- Raise the HP bar's bottom so it stops above the mana bar.
+        -- Raise the HP bar's bottom so it stops ABOVE the mana bar. Positive Y
+        -- is up in WoW, so +manaH lifts the HP bottom off the mana strip (the
+        -- old -manaH pushed HP DOWN past the button edge, covering the mana).
         if vb._hpFull ~= false then
             vb.hb:ClearAllPoints()
             vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
-            vb.hb:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT", 0, -manaH)
+            vb.hb:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT", 0, manaH)
             vb._hpFull = false
         end
     else
@@ -772,7 +875,7 @@ SyncIcons = function(vb, unit)
         local slist = {}
         for i = 1, #steal do
             local s = steal[i]
-            if s.tex and s.sec >= 0 then
+            if s.tex and s.tex ~= "" and s.sec >= 0 then
                 slist[#slist + 1] = { tex = s.tex, sec = s.sec, name = s.name }
             end
         end
@@ -827,7 +930,15 @@ SyncIcons = function(vb, unit)
             else
                 local secLeft = math.floor(t - now)
                 local _, sName = strsplit("!", hotID)
-                local tex = HealBot_Icon_Texture and HealBot_Icon_Texture(sName)
+                -- Prefer the LIVE aura texture (always correct on this client);
+                -- HealBot's cached HealBot_Icon_Texture can hold a stale/invalid
+                -- path for auras cast by other players, which rendered a blank
+                -- icon while still showing the timer/stack count.
+                local tex = HBSD_LiveAuraTex(unit, sName)
+                if not (tex and tex ~= "") then
+                    tex = HealBot_Icon_Texture and HealBot_Icon_Texture(sName)
+                end
+                if not (tex and tex ~= "") then tex = nil end
                 if secLeft < 0 then
                     -- expired
                 elseif dispellableName[sName] then
@@ -899,6 +1010,31 @@ local function BindClicks(secureBtn, index)
         "Button14Down", "Button15Down")
 
     if HealBot_Action_SetAllButtonAttribs then
+        HealBot_Action_SetAllButtonAttribs(secureBtn, "Enabled")
+    end
+end
+
+-- Bind the class resurrection spell to LMB while the unit is a dead friendly
+-- (out of combat only -- SetAttribute on a secure button is protected in
+-- combat, and resurrection is an out-of-combat action anyway). When the unit
+-- revives we re-run the normal bind to restore the user's LMB heal. Called
+-- every updater tick (guarded by `safe`), but it only touches attributes when
+-- the dead/alive state actually changes, so it's cheap in steady state.
+local function ApplyResBind(secureBtn)
+    local unit = SecureButton_GetUnit(secureBtn)
+    if not unit then return end
+    local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit)
+        and not (UnitIsFeignDeath and UnitIsFeignDeath(unit))
+    local enemy = UnitIsEnemy and UnitIsEnemy("player", unit)
+    local res = (dead and not enemy) and HBSD_ResSpell() or nil
+    local want = res ~= nil
+    if secureBtn.hbsp_resbound == want then return end
+    secureBtn.hbsp_resbound = want
+    if want then
+        secureBtn:SetAttribute("type1", "spell")
+        secureBtn:SetAttribute("spell1", res)
+    elseif HealBot_Action_SetAllButtonAttribs then
+        -- Restore the user's normal LMB binding for a now-alive unit.
         HealBot_Action_SetAllButtonAttribs(secureBtn, "Enabled")
     end
 end
@@ -986,7 +1122,10 @@ end
 -- saved position. We must never anchor a secure frame to the movable
 -- HealBot_Action frame (that silently fails), so we re-derive the same UIParent
 -- anchor from the same config values instead.
-local function ApplyPosition(h)
+-- Position the movable (non-secure) handle from the saved config. The header is
+-- anchored to this handle, so moving the handle moves the whole plate.
+local function PositionFromConfig()
+    if not handle then return end
     local cfg = Healbot_Config_Skins
     if not cfg then return end
     local sk = cfg.Current_Skin
@@ -997,16 +1136,19 @@ local function ApplyPosition(h)
         [1] = "TOPLEFT", [2] = "BOTTOMLEFT", [3] = "TOPRIGHT", [4] = "BOTTOMRIGHT",
         [5] = "TOP", [6] = "LEFT", [7] = "RIGHT", [8] = "BOTTOM",
     }
-    h:ClearAllPoints()
-    h:SetPoint(anchors[pt] or "TOPLEFT", "UIParent", "BOTTOMLEFT", x, y)
+    handle:ClearAllPoints()
+    handle:SetPoint(anchors[pt] or "TOPLEFT", "UIParent", "BOTTOMLEFT", x, y)
+    AnchorHeaderToHandle()
 end
 
--- Park the drag grip just above the header's top-left corner. The header is a
--- secure frame we can't parent a movable grip to, so we mirror its position.
-local function AnchorHandleToHeader()
+-- Anchor the secure header to the movable handle ONCE (SetPoint on the header is
+-- combat-protected, so we do it a single time and never re-run it during a
+-- drag). After this, moving the handle drags the whole plate -- exactly how the
+-- default raid frames / classic HealBot move a secure group header in combat.
+function AnchorHeaderToHandle()
     if not (handle and header) then return end
-    handle:ClearAllPoints()
-    handle:SetPoint("BOTTOMLEFT", header, "TOPLEFT", 0, 1)
+    header:ClearAllPoints()
+    header:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
 end
 
 local function CreateFrames()
@@ -1024,7 +1166,7 @@ local function CreateFrames()
     header:SetFrameLevel(25)
     header:SetWidth(320)
     header:SetHeight(440)
-    ApplyPosition(header)
+    -- Position is applied after the handle is created (header anchors to it).
 
     -- Visual layer: a separate tainted frame, higher level so it draws over the
     -- secure buttons. Mouse disabled per-button so clicks pass through.
@@ -1084,15 +1226,20 @@ local function CreateFrames()
     hlabel:SetText("HealBot")
     hlabel:SetTextColor(0.8, 0.8, 0.8)
     handle.label = hlabel
+    -- Move the WHOLE plate live, in and out of combat, like the default raid
+    -- frames / classic HealBot. The trick: the secure header is anchored to this
+    -- movable handle ONCE (AnchorHeaderToHandle). StartMoving() moves the handle
+    -- (a non-secure frame -- always allowed, even in combat), and the header --
+    -- plus its secure children and the visual layer -- follow through the live
+    -- anchor. We never SetPoint the header during the drag, so nothing is
+    -- combat-protected. On drop we persist the handle's position to the config.
     handle:SetScript("OnDragStart", function(self) self:StartMoving() end)
     handle:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        -- Translate the handle's dropped position into the header's TOPLEFT
-        -- offset from UIParent's BOTTOMLEFT (UIParent origin is screen 0,0).
         local cx, cy = self:GetCenter()
         if not cx then return end
         local nx = cx - self:GetWidth() / 2
-        local ny = cy - self:GetHeight() / 2
+        local ny = cy + self:GetHeight() / 2
         local cfg = Healbot_Config_Skins
         if cfg then
             local sk = cfg.Current_Skin
@@ -1100,10 +1247,9 @@ local function CreateFrames()
             cfg.PanelAnchorX[sk] = nx
             cfg.PanelAnchorY[sk] = ny
         end
-        ApplyPosition(header)
-        AnchorHandleToHeader()
     end)
-    AnchorHandleToHeader()
+    -- Place the handle from the saved position and anchor the header to it.
+    PositionFromConfig()
 
     -- Target cell: the group header only manages raid/party units, so the
     -- target gets its own standalone secure button (same template HealBot's
@@ -1459,10 +1605,10 @@ local function UpdaterTick(self, elapsed)
     end
     lastSkin = curSkin
     local dims = SkinDims()
-    -- Self-heal: if the header lost its position (GetCenter nil), re-anchor it
-    -- using the same config-derived anchor as the classic panel.
+    -- Self-heal: if the plate lost its position (handle GetCenter nil), place
+    -- the handle from the saved config (the header follows via its anchor).
     if safe and not header:GetCenter() then
-        ApplyPosition(header)
+        PositionFromConfig()
     end
     -- Re-apply position when the user changes skin or moves the classic panel
     -- (PanelAnchorX/Y/Panel_Anchor change).
@@ -1472,7 +1618,7 @@ local function UpdaterTick(self, elapsed)
         Healbot_Config_Skins and Healbot_Config_Skins.PanelAnchorY and Healbot_Config_Skins.PanelAnchorY[Healbot_Config_Skins.Current_Skin] or 0 }, ",")
     if safe and posKey ~= lastPosKey then
         lastPosKey = posKey
-        ApplyPosition(header)
+        PositionFromConfig()
     end
     -- Detect a group roster change (solo -> party -> raid, joins/leaves). The
     -- header may have initialized while solo (auto-enable at login), so it does
@@ -1512,7 +1658,7 @@ local function UpdaterTick(self, elapsed)
                 b:SetHeight(dims.h)
                 needRelayout = true
             end
-            if safe then BindClicks(b, i) end
+            if safe then BindClicks(b, i); ApplyResBind(b) end
             SyncVisual(GetVisualButton(i), b)
         elseif visual.vb[i] then
             visual.vb[i]:Hide()
@@ -1656,11 +1802,15 @@ function HealBot_SecurePanel_Diag()
             found = found + 1
             if i <= 3 then
                 local cx, cy = b:GetCenter()
+                local vb = visual and visual.vb[i]
+                local u = SecureButton_GetUnit(b)
                 DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                    "  child%d shown=%s unit=%s center=(%s,%s) size=(%sx%s)",
-                    i, tostring(b:IsShown()), tostring(SecureButton_GetUnit(b)),
+                    "  child%d shown=%s unit=%s center=(%s,%s) size=(%sx%s) | mbShown=%s _manaH=%s",
+                    i, tostring(b:IsShown()), tostring(u),
                     tostring(cx and math.floor(cx)), tostring(cy and math.floor(cy)),
-                    tostring(math.floor(b:GetWidth())), tostring(math.floor(b:GetHeight()))))
+                    tostring(math.floor(b:GetWidth())), tostring(math.floor(b:GetHeight())),
+                    tostring(vb and vb.mb and vb.mb:IsShown()),
+                    tostring(vb and vb._manaH)))
             end
         end
     end
@@ -1682,6 +1832,7 @@ function HealBot_SecurePanel_Diag()
         end
     end
     DEFAULT_CHAT_FRAME:AddMessage(rline)
+    DEFAULT_CHAT_FRAME:AddMessage("  res spell=" .. tostring(HBSD_ResSpell()) .. "  last res cast seen: " .. tostring(lastResCast))
     -- Exact computed layout + actual header attributes + measured pitch, so the
     -- spacing can be compared against HealBot's own values numerically.
     local d = SkinDims()
@@ -1778,6 +1929,35 @@ function HealBot_SecurePanel_Diag()
         DEFAULT_CHAT_FRAME:AddMessage("  resolveProbe: " .. probe)
     end
 end
+
+-- Track resurrection casts for EVERY healer, not just us. The Sirus client's
+-- combat log carries other players' casts too (that's how SirusPlateTweaks
+-- shows everyone's instant casts), so we can highlight whoever is being
+-- ressed. NOTE the Sirus CLEU signature: it keeps the retail event+hideCaster
+-- prefix, so subevent is arg4, srcGUID arg5, destGUID arg8 and spellID arg11
+-- (see SirusPlateTweaks/Main.lua). SPELL_CAST_START fires while the target is
+-- still dead -- exactly the window we want to flag green.
+local resLog = CreateFrame("Frame")
+resLog:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+resLog:SetScript("OnEvent", function(self, event, hideCaster, subevent,
+        srcGUID, srcName, srcFlags, destGUID, destName, destFlags, spellID, spellName)
+    if subevent ~= "SPELL_CAST_START" then return end
+    if not spellID then return end
+    -- Diagnostic: remember the last res-ish cast we saw so /hbsecdbg can show
+    -- the observed spellID and whether it came from another player.
+    if RES_SPELL_IDS[spellID] or spellID == MASS_RES_SPELL_ID or (spellName and spellName:lower():find("resur")) then
+        lastResCast = string.format("id=%s name=%s src=%s dest=%s mass=%s",
+            tostring(spellID), tostring(spellName), tostring(srcName), tostring(destName),
+            tostring(spellID == MASS_RES_SPELL_ID))
+    end
+    if spellID == MASS_RES_SPELL_ID then
+        ownMassResExpiry = GetTime() + 6
+        return
+    end
+    if not RES_SPELL_IDS[spellID] then return end
+    if not destGUID then return end
+    ownRes[destGUID] = GetTime() + 6
+end)
 
 -- Auto-enable on login. The SecurePanel is the default panel now; the classic
 -- panel is used only when the user turns the SecurePanel off with /hbsec. The
