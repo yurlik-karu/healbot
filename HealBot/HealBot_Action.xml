@@ -3,6 +3,16 @@
   <Script file="HealBot_Panel.lua" />
   <Script file="HealBot_Tooltip.lua" />
   <Script file="HealBot_Action.lua" />
+  <Script file="HealBot_SecurePanel.lua" />
+
+  <!-- Combat-safe bar template used by HealBot_SecurePanel (SecureGroupHeader).
+       Visuals are built programmatically in HealBot_SecurePanel.lua. -->
+  <Button name="HealBot_SecureBarTemplate" inherits="SecureUnitButtonTemplate" virtual="true">
+    <Size><AbsDimension x="150" y="22"/></Size>
+    <Scripts>
+      <OnClick function="SecureUnitButton_OnClick"/>
+    </Scripts>
+  </Button>
  
   <Button name="HealBotButtonSecureTemplate" virtual="true" inherits="SecureUnitButtonTemplate">
     <Size>

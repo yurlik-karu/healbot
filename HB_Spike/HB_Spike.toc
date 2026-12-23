@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: HealBot Spike (SecureGroupHeader test)
+## Notes: Proof-of-concept: combat-safe unit binding + regroup via SecureGroupHeader. Standalone, does NOT touch HealBot.
+## Author: Copilot
+## SavedVariables: HBSPikeDB
+
+Spike.lua
+Spike.xml

@@ -1,0 +1,52 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/ ../FrameXML/UI.xsd">
+
+	<!-- Simple combat-safe unit bar driven by SecureGroupHeader.
+	     The unit binding (SetAttribute "unit") is done by Blizzard's trusted
+	     SecureGroupHeader code, so it updates even during combat. -->
+	<Button name="HBSPikeBarTemplate" inherits="SecureUnitButtonTemplate" virtual="true" hideOnAttributeChange="false">
+		<Size><AbsDimension x="150" y="22"/></Size>
+		<Scripts>
+			<OnLoad>
+				HBSPike_Bar_OnLoad(self);
+			</OnLoad>
+			<OnEvent>
+				HBSPike_Bar_OnEvent(self, event);
+			</OnEvent>
+			<OnAttributeChanged>
+				HBSPike_Bar_OnAttributeChanged(self, name, value);
+			</OnAttributeChanged>
+		</Scripts>
+	</Button>
+
+	<Frame name="HBSPikeMain" parent="UIParent" toplevel="true" movable="true" enableMouse="true" hidden="true">
+		<Size><AbsDimension x="330" y="480"/></Size>
+		<Anchors><Anchor point="CENTER"/></Anchors>
+		<Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\DialogFrame\UI-DialogBox-Border" tile="true">
+			<BackgroundInsets><AbsInset left="4" right="4" top="4" bottom="4"/></BackgroundInsets>
+			<TileSize><AbsValue val="16"/></TileSize>
+			<EdgeSize><AbsValue val="12"/></EdgeSize>
+		</Backdrop>
+		<Frames>
+			<!-- The header itself is created in Lua (SecureGroupHeaderTemplate) so we can set attributes. -->
+			<Button name="HBSPikeClose" parent="HBSPikeMain" inherits="UIPanelCloseButton">
+				<Size><AbsDimension x="24" y="24"/></Size>
+				<Anchors><Anchor point="TOPRIGHT"><Offset><AbsDimension x="-6" y="-6"/></Offset></Anchor></Anchors>
+				<Scripts><OnClick>HBSPikeMain:Hide(); if HBSPike.header then HBSPike.header:Hide() end</OnClick></Scripts>
+			</Button>
+			<CheckButton name="HBSPikeGroupByGroup" parent="HBSPikeMain" inherits="OptionsCheckButtonTemplate">
+				<Anchors><Anchor point="TOPLEFT"><Offset><AbsDimension x="8" y="-8"/></Offset></Anchor></Anchors>
+				<HitRectZone><AbsDimension x="200" y="24"/></HitRectZone>
+				<Scripts>
+					<OnLoad>getglobal(self:GetName().."Text"):SetText("Group by raid group (regroups in combat)")</OnLoad>
+					<OnClick>HBSPike_ToggleGrouping(self)</OnClick>
+				</Scripts>
+			</CheckButton>
+		</Frames>
+		<Scripts>
+			<OnLoad>HBSPike_Main_OnLoad(self)</OnLoad>
+			<OnMouseDown>HBSPike_Main_OnMouseDown(self, button)</OnMouseDown>
+			<OnMouseUp>HBSPike_Main_OnMouseUp(self)</OnMouseUp>
+		</Scripts>
+	</Frame>
+
+</Ui>

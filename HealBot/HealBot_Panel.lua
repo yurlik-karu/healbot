@@ -1905,6 +1905,7 @@ function HealBot_Panel_SetupBars(showHeaders)
             h=0
         end
         table.foreach(HealBot_Action_HealButtons, function (x,xButton)
+            uName=nil
             if UnitName(xButton.unit) then
                 uName=UnitName(xButton.unit);
             elseif Healbot_Config_Skins.CombatProt[Healbot_Config_Skins.Current_Skin]==1 and HealBot_UnitName[xButton.guid] then -- Combat Protection 
@@ -1951,6 +1952,7 @@ function HealBot_Panel_SetupBars(showHeaders)
     elseif Healbot_Config_Skins.GroupsPerCol[Healbot_Config_Skins.Current_Skin]==1 then
         h=0
         table.foreach(HealBot_Action_HealButtons, function (x,xButton)
+            uName=nil
             if UnitName(xButton.unit) then
                 uName=UnitName(xButton.unit);
             elseif Healbot_Config_Skins.CombatProt[Healbot_Config_Skins.Current_Skin]==1 and HealBot_UnitName[xButton.guid] then -- Combat Protection 
@@ -1982,6 +1984,7 @@ function HealBot_Panel_SetupBars(showHeaders)
         h=1
             tBars=table.getn(HealBot_Action_HealButtons)
             table.foreach(HealBot_Action_HealButtons, function (x,xButton)
+            uName=nil
             if UnitName(xButton.unit) then
                 uName=UnitName(xButton.unit);
             elseif Healbot_Config_Skins.CombatProt[Healbot_Config_Skins.Current_Skin]==1 and HealBot_UnitName[xButton.guid] then -- Combat Protection 
