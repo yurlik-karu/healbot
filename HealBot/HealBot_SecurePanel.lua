@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v78-target-alwaysshown"
+HealBot_SecurePanel.VERSION = "v80-enemyclass-targetgap"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -421,8 +421,16 @@ local function SyncVisual(vb, secureBtn)
     local name = UnitName(unit) or "???"
     vb.nm:SetText(name)
 
-    -- Border: focus (gold) / target (yellow) / none (black).
-    if UnitExists("focus") and UnitIsUnit(unit, "focus") then
+    -- Enemy flag (e.g. a mind-controlled raid member). Drives a pulsing red
+    -- border via the visual layer's OnUpdate so a hostile "raid" unit is
+    -- obvious even though it shares a class color with a healable one.
+    vb.isEnemy = (UnitExists and UnitIsEnemy and UnitIsEnemy("player", unit)) and true or false
+
+    -- Border: focus (gold) / target (yellow) / none (black). Enemies get their
+    -- border from the pulse, so leave it here.
+    if vb.isEnemy then
+        -- handled by PulseEnemyBorders
+    elseif UnitExists("focus") and UnitIsUnit(unit, "focus") then
         vb:SetBackdropBorderColor(1, 0.82, 0)
     elseif UnitExists("target") and UnitIsUnit(unit, "target") then
         vb:SetBackdropBorderColor(1, 1, 0)
@@ -479,10 +487,6 @@ local function SyncVisual(vb, secureBtn)
     vb.hb:SetValue(hp)
     local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[cls]
     if c then vb.hb:SetStatusBarColor(c.r, c.g, c.b, 0.7) end
-    -- Enemies (only ever the target cell) get a red bar instead of class color.
-    if UnitExists and UnitIsEnemy and UnitIsEnemy("player", unit) then
-        vb.hb:SetStatusBarColor(0.75, 0.12, 0.12, 0.8)
-    end
 
     -- Dispellable debuffs: scan once here, stash on the button for SyncIcons,
     -- and (when the user enabled "цвет бара по дебафу") recolor the health bar
@@ -866,6 +870,27 @@ local function CreateFrames()
     visual:SetBackdrop(nil)
     visual.vb = {}
 
+    -- Pulsing red border for hostile units (e.g. a mind-controlled raid member),
+    -- so a "raid" unit that is actually an enemy stands out from its class-color
+    -- twin. Driven from the tainted visual layer so it animates smoothly and
+    -- works in combat. vb.isEnemy is set in SyncVisual each refresh.
+    local pulseT = 0
+    visual:SetScript("OnUpdate", function(self, elapsed)
+        if not enabled then return end
+        pulseT = pulseT + elapsed
+        -- 0..1 brightness triangle wave (~1.2s period).
+        local phase = (pulseT % 1.2) / 1.2
+        local a = phase < 0.5 and (phase * 2) or (2 - phase * 2)
+        local bright = 0.35 + 0.65 * a
+        local function pulse(v)
+            if v and v.isEnemy and v:IsShown() then
+                v:SetBackdropBorderColor(1, 0.1, 0.1, bright)
+            end
+        end
+        for i = 1, MAX do pulse(visual.vb[i]) end
+        pulse(visual.targetVB)
+    end)
+
     -- Drag handle: the secure header cannot be moved directly (Blizzard blocks
     -- dragging secure frames), so this small tainted grip is the anchor. It is
     -- parked at the header's top edge; dragging it rewrites the saved panel
@@ -1222,7 +1247,9 @@ local function UpdateTargetCell(dims, safe)
     -- the anchor stays valid through combat.
     if safe then
         targetBtn:ClearAllPoints()
-        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -(dims.rspace + dims.add))
+        -- Push down past the mana/power bar that hangs below each button's
+        -- bottom edge, so the target cell never overlaps the last row's mana.
+        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -(dims.rspace + dims.add + dims.manaH))
         BindClicks(targetBtn, 60)
     end
     SyncVisual(vb, targetBtn)
