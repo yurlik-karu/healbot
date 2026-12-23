@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v80-enemyclass-targetgap"
+HealBot_SecurePanel.VERSION = "v85-mana-inside"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -41,6 +41,7 @@ local lastPosKey = nil
 local lastSkin = nil
 local lastUpc = nil
 local lastLayoutKey = nil
+local lastGroupSig = nil
 
 local ClassIconCoord = {
     WARRIOR = {1,1}, MAGE = {1,2}, ROGUE = {1,3}, DRUID = {1,4},
@@ -72,15 +73,17 @@ local function MakeVisualButton(parent)
     hb:EnableMouse(false)
     f.hb = hb
 
-    -- Mana/power bar: hangs just below the HP bar (like HealBot's bar3), full
-    -- width, height = bar2size. Hidden when bar2size is 0.
+    -- Mana/power bar: sits INSIDE the button at the bottom (like HealBot's
+    -- bar2), full width, height = bar2size. The HP bar's bottom is raised by
+    -- bar2size so the two never overlap and nothing spills into the next row.
+    -- Hidden when bar2size is 0 or the unit has no power.
     local mb = CreateFrame("StatusBar", nil, f)
     mb:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     mb:SetMinMaxValues(0, 100)
     mb:SetValue(100)
     mb:SetHeight(0)
-    mb:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, 0)
-    mb:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, 0)
+    mb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
+    mb:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
     mb:EnableMouse(false)
     mb:Hide()
     f.mb = mb
@@ -474,6 +477,12 @@ local function SyncVisual(vb, secureBtn)
         vb.hb:SetValue(1)
         vb.hb:SetStatusBarColor(0.3, 0.3, 0.3, 0.6)
         vb.mb:Hide()
+        if vb._hpFull ~= true then
+            vb.hb:ClearAllPoints()
+            vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
+            vb.hb:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT", 0, 0)
+            vb._hpFull = true
+        end
         vb.dispellables = nil
         RenderDispellables(vb)
         return
@@ -510,8 +519,21 @@ local function SyncVisual(vb, secureBtn)
         local mr, mg, mb = PowerColor(unit)
         vb.mb:SetStatusBarColor(mr, mg, mb, 0.9)
         vb.mb:Show()
+        -- Raise the HP bar's bottom so it stops above the mana bar.
+        if vb._hpFull ~= false then
+            vb.hb:ClearAllPoints()
+            vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
+            vb.hb:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT", 0, -manaH)
+            vb._hpFull = false
+        end
     else
         vb.mb:Hide()
+        if vb._hpFull ~= true then
+            vb.hb:ClearAllPoints()
+            vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
+            vb.hb:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT", 0, 0)
+            vb._hpFull = true
+        end
     end
 
     SyncIcons(vb, unit)
@@ -808,7 +830,22 @@ local function ConfigureHeader(h)
     -- (HealBot fills ceil(count/cols) per column). This is a safe default.
     h:SetAttribute("unitsPerColumn", math.ceil(MAX / math.max(1, d.cols)))
     h:SetAttribute("columnSpacing", d.cspace)
+    -- Size children from the header itself (Blizzard's secure code applies
+    -- these when a child is created, including a unit that joins mid-combat,
+    -- where our tainted SetWidth would be blocked). Without this a mid-combat
+    -- join gets a 0-size (invisible) bar until the next out-of-combat relayout.
+    h:SetAttribute("initial-width", d.w)
+    h:SetAttribute("initial-height", d.h)
     h:SetAttribute("columnAnchorPoint", "LEFT")
+    -- 3.3.5 honors neither initial-width/initial-height nor the XML <Size> on
+    -- the dynamic path; the proven mechanism is initialConfigFunction, which
+    -- Blizzard calls (in a secure context, so SetWidth works even in combat)
+    -- for each child when it is created. It sizes the child from the live skin.
+    h.initialConfigFunction = function(child)
+        local dd = SkinDims()
+        child:SetWidth(dd.w)
+        child:SetHeight(dd.h)
+    end
     h:SetAttribute("showRaid", true)
     h:SetAttribute("showParty", true)
     h:SetAttribute("showPlayer", true)
@@ -1247,9 +1284,9 @@ local function UpdateTargetCell(dims, safe)
     -- the anchor stays valid through combat.
     if safe then
         targetBtn:ClearAllPoints()
-        -- Push down past the mana/power bar that hangs below each button's
-        -- bottom edge, so the target cell never overlaps the last row's mana.
-        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -(dims.rspace + dims.add + dims.manaH))
+        -- Mana bar now lives inside each button (bottom strip), so the header's
+        -- bottom edge already clears it; no extra mana offset is needed here.
+        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -(dims.rspace + dims.add))
         BindClicks(targetBtn, 60)
     end
     SyncVisual(vb, targetBtn)
@@ -1302,6 +1339,30 @@ local function UpdaterTick(self, elapsed)
         lastPosKey = posKey
         ApplyPosition(header)
     end
+    -- Detect a group roster change (solo -> party -> raid, joins/leaves). The
+    -- header may have initialized while solo (auto-enable at login), so it does
+    -- not always re-run its secure layout when members arrive; nudge it with a
+    -- relayout attribute whenever the group signature changes.
+    local numRaid = GetNumRaidMembers and GetNumRaidMembers() or 0
+    local numParty = GetNumPartyMembers and GetNumPartyMembers() or 0
+    local inRaid = (UnitInRaid and UnitInRaid("player")) or 0
+    local groupSig = table.concat({ numRaid, numParty, inRaid }, "/")
+    -- Actual number of units the header should display (raid members, or party
+    -- members + self). Used for column balancing below; we must NOT derive it
+    -- from shownCount, which is itself capped by unitsPerColumn (deadlock).
+    local groupSize = (inRaid > 0) and numRaid or (numParty + 1)
+    if groupSig ~= lastGroupSig then
+        lastGroupSig = groupSig
+        if safe then
+            -- Force a FULL secure re-layout. header:Show() alone is a no-op on
+            -- an already-shown header (Blizzard does not re-run the layout), so
+            -- we do the same Hide->Show cycle /hbsec does, which re-initializes
+            -- the group layout for the new roster (party/raid/LFG/BG/arena).
+            lastUpc = nil
+            header:Hide()
+            header:Show()
+        end
+    end
     local shownCount = 0
     for i = 1, MAX do
         local b = header:GetAttribute("child" .. i)
@@ -1329,10 +1390,14 @@ local function UpdaterTick(self, elapsed)
     -- sets maxColumns once) does not re-run. Update both attributes here, each
     -- only when its value actually changes, to avoid re-triggering the layout
     -- every tick.
-    local desiredUpc = math.max(1, math.ceil(shownCount / math.max(1, dims.cols)))
+    -- Balance columns like HealBot (ceil(count/cols) per column), but compute
+    -- the count from the ACTUAL group size, not shownCount (which is capped by
+    -- unitsPerColumn and would deadlock the value at the initial size).
+    local desiredUpc = math.max(1, math.ceil(groupSize / math.max(1, dims.cols)))
     if safe and desiredUpc ~= lastUpc then
         lastUpc = desiredUpc
         header:SetAttribute("unitsPerColumn", desiredUpc)
+        header:SetAttribute("hbspRelayout", GetTime())
     end
     -- The layout sliders (columns, row gap, column gap) change numcols/brspace/
     -- bcspace WITHOUT changing Current_Skin, so ConfigureHeader does not re-run.
@@ -1421,6 +1486,7 @@ function HealBot_SecurePanel_Toggle()
         if handle then handle:Show() end
         if targetBtn then targetBtn:Show() end
         enabled = true
+        if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
         DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
     else
         header:Hide()
@@ -1430,6 +1496,7 @@ function HealBot_SecurePanel_Toggle()
         if visual and visual.targetVB then visual.targetVB:Hide() end
         enabled = false   -- clear BEFORE Show so the Show hook allows it
         if HealBot_Action then HealBot_Action:Show() end
+        if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 0 end
         DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: OFF|r (classic panel restored)")
     end
 end
@@ -1559,6 +1626,32 @@ function HealBot_SecurePanel_Diag()
         DEFAULT_CHAT_FRAME:AddMessage("  resolveProbe: " .. probe)
     end
 end
+
+-- Auto-enable on login. The SecurePanel is the default panel now; the classic
+-- panel is used only when the user turns the SecurePanel off with /hbsec. The
+-- choice persists in Healbot_Config_Skins.SecurePanelEnabled (1 = SecurePanel,
+-- 0 = classic; default 1). We defer a couple seconds after VARIABLES_LOADED so
+-- HealBot finishes its own init (it shows the classic panel during that event).
+local spInit = CreateFrame("Frame")
+spInit.wait = nil
+spInit:RegisterEvent("VARIABLES_LOADED")
+spInit:SetScript("OnEvent", function(self, event)
+    if event == "VARIABLES_LOADED" then
+        self.wait = 2.0
+    end
+end)
+spInit:SetScript("OnUpdate", function(self, elapsed)
+    if not self.wait then return end
+    self.wait = self.wait - elapsed
+    if self.wait > 0 then return end
+    self.wait = nil
+    -- Only auto-enable when the SecurePanel is wanted and HealBot is active.
+    local wantOn = (Healbot_Config_Skins and Healbot_Config_Skins.SecurePanelEnabled ~= 0)
+    local hbActive = not (HealBot_Config and HealBot_Config.DisableHealBot == 1)
+    if wantOn and hbActive and not enabled and HealBot_SecurePanel_Toggle then
+        HealBot_SecurePanel_Toggle()
+    end
+end)
 
 SLASH_HEALBOTSECPANEL1 = "/hbsec"
 SlashCmdList["HEALBOTSECPANEL"] = HealBot_SecurePanel_Toggle
