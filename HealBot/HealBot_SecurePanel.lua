@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v85-mana-inside"
+HealBot_SecurePanel.VERSION = "v93-range-spell"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -73,10 +73,11 @@ local function MakeVisualButton(parent)
     hb:EnableMouse(false)
     f.hb = hb
 
-    -- Mana/power bar: sits INSIDE the button at the bottom (like HealBot's
-    -- bar2), full width, height = bar2size. The HP bar's bottom is raised by
-    -- bar2size so the two never overlap and nothing spills into the next row.
-    -- Hidden when bar2size is 0 or the unit has no power.
+    -- Mana/power bar: a strip at the very bottom of the button (like HealBot's
+    -- bar2), anchored to the frame's bottom edge with an explicit height so it
+    -- always reaches the bottom and never collapses. The HP bar's bottom is
+    -- raised by bar2size so the two never overlap. Hidden when bar2size is 0 or
+    -- the unit has no power.
     local mb = CreateFrame("StatusBar", nil, f)
     mb:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     mb:SetMinMaxValues(0, 100)
@@ -190,6 +191,45 @@ local function AuraStacks(unit, name)
     return 0
 end
 
+-- The heal spell used for range checks, chosen by class (mirrors HealBot's
+-- HealBot_Action_SetrSpell, whose HealBot_hSpell is file-local and unreadable
+-- from here). Cached; recomputed if the class global changes.
+local hbsdRangeSpell, hbsdRangeClass
+local function HBSD_RangeSpell()
+    local cls = rawget(_G, "HealBot_PlayerClassEN") or (select(2, UnitClass("player")))
+    if hbsdRangeSpell and hbsdRangeClass == cls then return hbsdRangeSpell end
+    hbsdRangeClass = cls
+    local g = rawget
+    local sp
+    if cls and strsub(cls, 1, 4) == "DRUI" then sp = g(_G, "HEALBOT_REJUVENATION")
+    elseif cls and strsub(cls, 1, 4) == "HUNT" then sp = g(_G, "HEALBOT_MENDPET")
+    elseif cls and strsub(cls, 1, 4) == "PALA" then sp = g(_G, "HEALBOT_HOLY_LIGHT")
+    elseif cls and strsub(cls, 1, 4) == "PRIE" then sp = g(_G, "HEALBOT_LESSER_HEAL")
+    elseif cls and strsub(cls, 1, 4) == "SHAM" then sp = g(_G, "HEALBOT_HEALING_WAVE")
+    elseif cls and strsub(cls, 1, 4) == "WARL" then sp = g(_G, "HEALBOT_HEALTH_FUNNEL")
+    else sp = nil end
+    hbsdRangeSpell = sp
+    return sp
+end
+
+-- Whether the player can currently reach `unit` with a heal. Uses HealBot's
+-- range check (which folds in the "Peacemaker" friendly-NPC case) with our own
+-- class heal spell. Returns true (reachable), false (out of range), or nil
+-- (unknown -> treat as in range so we never wrongly dim a healable bar).
+local function HBSD_InHealRange(unit)
+    if unit == "player" then return true end
+    local spell = HBSD_RangeSpell()
+    if not (HealBot_UnitInRange and spell) then return nil end
+    -- pcall: HealBot_UnitInRange -> IsSpellInRange can raise for certain
+    -- spells/units on this client; an error here would abort the whole visual
+    -- update (losing the mana bar below), so swallow it and treat as unknown.
+    local ok, r = pcall(HealBot_UnitInRange, spell, unit)
+    if not ok then return nil end
+    if r == 1 then return true
+    elseif r == 0 then return false end
+    return nil
+end
+
 -- Power-bar color by power type (mirrors HealBot_Action_GetManaBarCol).
 -- Declared BEFORE SyncVisual (its only caller) so the local resolves.
 local function PowerColor(unit)
@@ -290,6 +330,27 @@ local function ScanDispellables(unit)
     return out, firstType
 end
 
+-- Scan an ENEMY unit's beneficial auras for ones the player can remove/steal:
+-- Magic-type buffs (Spellsteal for mages, Purge for shamans, etc). Returns a
+-- list of { tex, name, sec }. We only care about Magic-type since that's what
+-- the steal/purge spells target.
+local function ScanStealables(unit)
+    local out = {}
+    if not (unit and UnitExists(unit) and UnitAura) then return out end
+    local now = GetTime()
+    local i = 1
+    while true do
+        local name, _, tex, _, dispelType, _, expTime = UnitAura(unit, i, "HELPFUL")
+        if not name then break end
+        if dispelType == "Magic" then
+            local sec = expTime and math.floor(expTime - now) or -1
+            out[#out + 1] = { tex = tex, name = name, sec = sec }
+        end
+        i = i + 1
+    end
+    return out
+end
+
 -- Bar color for a dispellable debuff type, from the user's CDCBarColour config.
 local function DispelBarColor(dispelType)
     local col = HealBot_Config and HealBot_Config.CDCBarColour and HealBot_Config.CDCBarColour[dispelType]
@@ -369,6 +430,9 @@ local function RenderDispellables(vb)
     local durShow = (cfg and cfg.IconTextDurationShow and cfg.IconTextDurationShow[sk]) or 9
     local durWarn = (cfg and cfg.IconTextDurationWarn and cfg.IconTextDurationWarn[sk]) or 3
     local textScale = (cfg and cfg.IconTextScale and cfg.IconTextScale[sk]) or 0.75
+    -- Lift above the mana strip (set by SyncVisual before this runs) so the
+    -- left dispellable icons don't cover the power bar.
+    local manaH = vb._manaH or 0
     local shown = 0
     for i = 1, MAX_DISPEL_ICONS do
         local ic = GetVisualDispelIcon(vb, i)
@@ -379,8 +443,8 @@ local function RenderDispellables(vb)
             ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
             ic.tex:ClearAllPoints()
             -- Lay the dispellable icons out in a horizontal row along the bottom
-            -- edge, growing rightward from the left edge.
-            ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT", 1 + (i - 1) * (iScale + 1), 1)
+            -- edge, growing rightward from the left edge, lifted above the mana strip.
+            ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT", 1 + (i - 1) * (iScale + 1), 1 + manaH)
             ic.tex:SetAlpha(1)
             ic.tex:Show()
             if item.sec >= 0 and item.sec <= durShow then
@@ -415,6 +479,7 @@ local function SyncVisual(vb, secureBtn)
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit or not UnitExists(unit) then vb:Hide(); return end
     vb:Show()
+    vb:SetAlpha(1)
 
     -- Text sits at the TOP of the bar; HoT/debuff icons occupy the bottom row,
     -- so keeping the labels up top prevents the icons from covering them.
@@ -477,6 +542,7 @@ local function SyncVisual(vb, secureBtn)
         vb.hb:SetValue(1)
         vb.hb:SetStatusBarColor(0.3, 0.3, 0.3, 0.6)
         vb.mb:Hide()
+        vb._manaH = 0
         if vb._hpFull ~= true then
             vb.hb:ClearAllPoints()
             vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
@@ -489,6 +555,29 @@ local function SyncVisual(vb, secureBtn)
     end
 
     local hp, maxhp = UnitHealth(unit), UnitHealthMax(unit)
+    -- Reachability dimming (mirrors the classic panel's "Прозрачность Вне
+    -- досягаемости"): a friendly unit we can't reach with a heal is faded so
+    -- the healable targets stand out. Unknown range is treated as reachable.
+    -- Fading the whole visual frame (backdrop + fill + text + icons) is the
+    -- clearest "can't reach this one" signal.
+    local inRange = HBSD_InHealRange(unit)
+    local cfg = Healbot_Config_Skins
+    local sk = cfg and cfg.Current_Skin
+    local function getc(k, dflt)
+        if cfg and cfg[k] and cfg[k][sk] ~= nil then return cfg[k][sk] end
+        return dflt
+    end
+    if inRange == false and not vb.isEnemy then
+        -- Respect the skin's "вне досягаемости" alpha but keep a floor so the
+        -- bar stays recognizable (we fade the whole frame, not just the fill).
+        local a = getc("bardisa", 0.35)
+        if a < 0.35 then a = 0.35 end
+        vb:SetAlpha(a)
+    else
+        vb:SetAlpha(1)
+    end
+    vb._dimmed = (inRange == false and not vb.isEnemy)
+
     vb.nm:SetTextColor(1, 1, 1)
     vb.pc:SetTextColor(1, 1, 1)
     vb.pc:SetText(HBSD_FormatHealth(hp, maxhp))
@@ -500,7 +589,14 @@ local function SyncVisual(vb, secureBtn)
     -- Dispellable debuffs: scan once here, stash on the button for SyncIcons,
     -- and (when the user enabled "цвет бара по дебафу") recolor the health bar
     -- to the debuff-type color, mirroring HealBot's CDC bar coloring.
-    local dispellables, firstType = ScanDispellables(unit)
+    -- On a hostile unit this is pointless: those debuffs are your raid's damage
+    -- on the boss, not something you can (or want to) dispel. Skip it entirely.
+    local dispellables, firstType
+    if vb.isEnemy then
+        dispellables = {}
+    else
+        dispellables, firstType = ScanDispellables(unit)
+    end
     vb.dispellables = dispellables
     if #dispellables > 0 and HealBot_Config and HealBot_Config.CDCshownHB == 1 then
         local dr, dg, db = DispelBarColor(firstType)
@@ -509,10 +605,10 @@ local function SyncVisual(vb, secureBtn)
 
     -- Mana/power bar (bar3): height from bar2size, value = power %, color by
     -- power type. Hidden when bar2size is 0 or the unit has no power.
-    local cfg = Healbot_Config_Skins
     local manaH = (cfg and cfg.bar2size and cfg.bar2size[cfg.Current_Skin]) or 0
     local maxmp = UnitManaMax(unit)
     if manaH > 0 and maxmp > 0 then
+        vb._manaH = manaH
         vb.mb:SetHeight(manaH)
         vb.mb:SetMinMaxValues(0, maxmp)
         vb.mb:SetValue(UnitMana(unit))
@@ -528,6 +624,7 @@ local function SyncVisual(vb, secureBtn)
         end
     else
         vb.mb:Hide()
+        vb._manaH = 0
         if vb._hpFull ~= true then
             vb.hb:ClearAllPoints()
             vb.hb:SetPoint("TOPLEFT", vb, "TOPLEFT", 0, 0)
@@ -547,6 +644,110 @@ end
 -- We never touch the secure buttons here; this is pure display on the tainted
 -- visual layer.
 local MAX_ICONS = 15
+
+-- Lay out a prepared icon list ({ tex, sec, name, plus? }) along the bottom
+-- edge of the button, honoring the skin's HoTposBar direction (==1 grows
+-- left-to-right, otherwise right-to-left like HealBot's default), wrapping to a
+-- 2nd row in double-row (x2) mode. Shared by the ally HoT path and the enemy
+-- stealable-buff path.
+local function LayoutIcons(vb, list, unit)
+    local cfg = Healbot_Config_Skins
+    local sk = cfg and cfg.Current_Skin
+    local bheight = (cfg.bheight and cfg.bheight[sk]) or 22
+    local scale = (cfg.IconScale and cfg.IconScale[sk]) or 0.7
+    local iScale = (bheight * scale) - 2
+    if iScale < 6 then iScale = 6 end
+    local x2 = cfg.HoTx2Bar and cfg.HoTx2Bar[sk] == 1
+    local rtl = not (cfg.HoTposBar and cfg.HoTposBar[sk] == 1)
+    local perRow = x2 and 7 or 14
+    local durShow = (cfg.IconTextDurationShow and cfg.IconTextDurationShow[sk]) or 9
+    local durWarn = (cfg.IconTextDurationWarn and cfg.IconTextDurationWarn[sk]) or 3
+    local textScale = (cfg.IconTextScale and cfg.IconTextScale[sk]) or 0.75
+    -- Lift the icon row above the mana/power strip so it never covers it. The
+    -- mana bar lives at the very bottom of the button (height bar2size); the
+    -- icons sit in the HP area just above it, like the classic panel.
+    -- vb._manaH is set by SyncVisual (which runs before this) to the shown
+    -- mana height, or 0 when the unit has no mana bar.
+    local manaH = vb._manaH or 0
+    local placed = 0
+    for i = 1, MAX_ICONS do
+        local ic = GetVisualIcon(vb, i)
+        local item = list[i]
+        if item then
+            ic.tex:SetTexture(item.tex)
+            ic.tex:SetTexCoord(0, 1, 0, 1)
+            ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
+            ic.tex:SetAlpha((HealBot_HoT_AlphaValue and HealBot_HoT_AlphaValue(item.sec)) or 1)
+            local col = ((i - 1) % perRow)          -- 0-based column
+            local row = math.floor((i - 1) / perRow) -- 0-based row index
+            ic.tex:ClearAllPoints()
+            if rtl then
+                ic.tex:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT",
+                    -1 - col * (iScale + 1), 1 + manaH + row * (iScale + 1))
+            else
+                ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT",
+                    1 + col * (iScale + 1), 1 + manaH + row * (iScale + 1))
+            end
+            ic.tex:Show()
+            -- Duration text below the icon, shown only within the configured
+            -- window; red inside the warn window (mirrors HealBot).
+            if item.sec >= 0 and item.sec <= durShow then
+                ic.cnt:SetFont(ic.cnt:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
+                ic.cnt:SetText(item.sec)
+                if item.sec <= durWarn then
+                    -- Druid Swiftmend cue: for Rejuvenation/Regrowth about to
+                    -- expire, green if Swiftmend is ready (you can still save
+                    -- the target), red otherwise. Mirrors HealBot.
+                    local green = false
+                    local rej = rawget(_G, "HEALBOT_REJUVENATION")
+                    local reg = rawget(_G, "HEALBOT_REGROWTH")
+                    local sm = rawget(_G, "HEALBOT_SWIFTMEND")
+                    if sm and (item.name == rej or item.name == reg) then
+                        local start, dur = GetSpellCooldown(sm)
+                        if start and dur and (start + dur) == 0 then green = true end
+                    end
+                    if green then
+                        ic.cnt:SetTextColor(0, 1, 0, 1)
+                    else
+                        ic.cnt:SetTextColor(1, 0, 0, 1)
+                    end
+                else
+                    ic.cnt:SetTextColor(1, 1, 1, 1)
+                end
+                ic.cnt:ClearAllPoints()
+                ic.cnt:SetPoint("BOTTOMRIGHT", ic.tex, "BOTTOMRIGHT", 1, 0)
+                ic.cnt:Show()
+            else
+                ic.cnt:Hide()
+            end
+            -- Stack count in the bottom-LEFT corner (yellow), or the shield's
+            -- "+" marker (white) when both shield and Weakened Soul are up.
+            local stacks = AuraStacks(unit, item.name)
+            if item.plus then
+                ic.stk:SetFont(ic.stk:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
+                ic.stk:SetText("+")
+                ic.stk:SetTextColor(1, 1, 1, 1)
+                ic.stk:ClearAllPoints()
+                ic.stk:SetPoint("TOPRIGHT", ic.tex, "TOPRIGHT", 1, 0)
+                ic.stk:Show()
+            elseif stacks and stacks > 1 then
+                ic.stk:SetFont(ic.stk:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
+                ic.stk:SetText(stacks)
+                ic.stk:SetTextColor(1, 1, 0, 1)
+                ic.stk:ClearAllPoints()
+                ic.stk:SetPoint("BOTTOMLEFT", ic.tex, "BOTTOMLEFT", 1, 0)
+                ic.stk:Show()
+            else
+                ic.stk:Hide()
+            end
+            placed = placed + 1
+        else
+            ic.tex:Hide(); ic.cnt:Hide(); ic.stk:Hide()
+        end
+    end
+    lastIconDbg = string.format("%s | placed=%d iScale=%s x2=%s", lastIconDbg, placed, tostring(iScale), tostring(x2))
+end
+
 SyncIcons = function(vb, unit)
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
@@ -558,6 +759,25 @@ SyncIcons = function(vb, unit)
         for i = 1, MAX_ICONS do
             if vb.icons[i] then vb.icons[i].tex:Hide(); vb.icons[i].cnt:Hide(); vb.icons[i].stk:Hide() end
         end
+        return
+    end
+
+    -- Enemy: the HoT/debuff row is meaningless (those are the debuffs YOUR
+    -- raid stacked on the boss, which you can't and shouldn't dispel). Show
+    -- only what's useful on a hostile target: Magic-type buffs you can steal
+    -- or purge (Spellsteal / Purge). Build the same shape of list and reuse
+    -- the layout below.
+    if vb.isEnemy then
+        local steal = ScanStealables(unit)
+        local slist = {}
+        for i = 1, #steal do
+            local s = steal[i]
+            if s.tex and s.sec >= 0 then
+                slist[#slist + 1] = { tex = s.tex, sec = s.sec, name = s.name }
+            end
+        end
+        lastIconDbg = string.format("enemy steal=%d", #slist)
+        LayoutIcons(vb, slist, unit)
         return
     end
 
@@ -574,13 +794,6 @@ SyncIcons = function(vb, unit)
         return
     end
     lastIconDbg = "icons ok"
-
-    -- Icon size from the skin (same formula the classic panel uses).
-    local bheight = (cfg.bheight and cfg.bheight[sk]) or 22
-    local scale = (cfg.IconScale and cfg.IconScale[sk]) or 0.7
-    local iScale = (bheight * scale) - 2
-    if iScale < 6 then iScale = 6 end
-    local x2 = cfg.HoTx2Bar and cfg.HoTx2Bar[sk] == 1
 
     -- Collect active icons into an ordered list. We do NOT reuse HealBot's
     -- internal slot numbers (15/16 are reserved for the debuff/raid-target icon
@@ -649,93 +862,7 @@ SyncIcons = function(vb, unit)
         end
     end
     lastIconDbg = string.format("noTime=%d noTex=%d got=%d", dbgNoTime, dbgNoTex, #list)
-    local dbgBase = lastIconDbg
-
-    -- Lay out the icons along the bottom edge, honoring the skin's HoTposBar
-    -- direction (==1 grows left-to-right, otherwise right-to-left like HealBot's
-    -- default), wrapping to a 2nd row in double-row (x2) mode.
-    local rtl = not (cfg.HoTposBar and cfg.HoTposBar[sk] == 1)
-    local perRow = x2 and 7 or 14
-    local durShow = (cfg.IconTextDurationShow and cfg.IconTextDurationShow[sk]) or 9
-    local durWarn = (cfg.IconTextDurationWarn and cfg.IconTextDurationWarn[sk]) or 3
-    local textScale = (cfg.IconTextScale and cfg.IconTextScale[sk]) or 0.75
-    local placed = 0
-    for i = 1, MAX_ICONS do
-        local ic = GetVisualIcon(vb, i)
-        local item = list[i]
-        if item then
-            ic.tex:SetTexture(item.tex)
-            ic.tex:SetTexCoord(0, 1, 0, 1)
-            ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
-            ic.tex:SetAlpha((HealBot_HoT_AlphaValue and HealBot_HoT_AlphaValue(item.sec)) or 1)
-            local col = ((i - 1) % perRow)          -- 0-based column
-            local row = math.floor((i - 1) / perRow) -- 0-based row index
-            ic.tex:ClearAllPoints()
-            if rtl then
-                ic.tex:SetPoint("BOTTOMRIGHT", vb, "BOTTOMRIGHT",
-                    -1 - col * (iScale + 1), 1 + row * (iScale + 1))
-            else
-                ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT",
-                    1 + col * (iScale + 1), 1 + row * (iScale + 1))
-            end
-            ic.tex:Show()
-            -- Duration text below the icon, shown only within the configured
-            -- window; red inside the warn window (mirrors HealBot).
-            if item.sec >= 0 and item.sec <= durShow then
-                ic.cnt:SetFont(ic.cnt:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
-                ic.cnt:SetText(item.sec)
-                if item.sec <= durWarn then
-                    -- Druid Swiftmend cue: for Rejuvenation/Regrowth about to
-                    -- expire, green if Swiftmend is ready (you can still save
-                    -- the target), red otherwise. Mirrors HealBot.
-                    local green = false
-                    local rej = rawget(_G, "HEALBOT_REJUVENATION")
-                    local reg = rawget(_G, "HEALBOT_REGROWTH")
-                    local sm = rawget(_G, "HEALBOT_SWIFTMEND")
-                    if sm and (item.name == rej or item.name == reg) then
-                        local start, dur = GetSpellCooldown(sm)
-                        if start and dur and (start + dur) == 0 then green = true end
-                    end
-                    if green then
-                        ic.cnt:SetTextColor(0, 1, 0, 1)
-                    else
-                        ic.cnt:SetTextColor(1, 0, 0, 1)
-                    end
-                else
-                    ic.cnt:SetTextColor(1, 1, 1, 1)
-                end
-                ic.cnt:ClearAllPoints()
-                ic.cnt:SetPoint("BOTTOMRIGHT", ic.tex, "BOTTOMRIGHT", 1, 0)
-                ic.cnt:Show()
-            else
-                ic.cnt:Hide()
-            end
-            -- Stack count in the bottom-LEFT corner (yellow), or the shield's
-            -- "+" marker (white) when both shield and Weakened Soul are up.
-            local stacks = AuraStacks(unit, item.name)
-            if item.plus then
-                ic.stk:SetFont(ic.stk:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
-                ic.stk:SetText("+")
-                ic.stk:SetTextColor(1, 1, 1, 1)
-                ic.stk:ClearAllPoints()
-                ic.stk:SetPoint("TOPRIGHT", ic.tex, "TOPRIGHT", 1, 0)
-                ic.stk:Show()
-            elseif stacks and stacks > 1 then
-                ic.stk:SetFont(ic.stk:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
-                ic.stk:SetText(stacks)
-                ic.stk:SetTextColor(1, 1, 0, 1)
-                ic.stk:ClearAllPoints()
-                ic.stk:SetPoint("BOTTOMLEFT", ic.tex, "BOTTOMLEFT", 1, 0)
-                ic.stk:Show()
-            else
-                ic.stk:Hide()
-            end
-            placed = placed + 1
-        else
-            ic.tex:Hide(); ic.cnt:Hide(); ic.stk:Hide()
-        end
-    end
-    lastIconDbg = string.format("%s | placed=%d iScale=%s x2=%s", dbgBase, placed, tostring(iScale), tostring(x2))
+    LayoutIcons(vb, list, unit)
 end
 
 -- Set click attributes on a secure button. SetAttribute is allowed from tainted
@@ -797,20 +924,21 @@ local function SkinDims()
         if cfg and cfg[k] and cfg[k][sk] ~= nil then return cfg[k][sk] end
         return dflt
     end
-    -- HealBot's row pitch is bheight + brspace + HealBot_AddHeight, where
-    -- HealBot_AddHeight is the extra height of the secondary bar / aggro bar /
-    -- HoT row (computed by HealBot_Action_SetAddHeight). Reading the global
-    -- keeps our vertical spacing identical to the classic panel.
+    -- HealBot's classic row pitch is bheight + brspace + HealBot_AddHeight, but
+    -- in the secure panel the mana/power strip and the icon rows live INSIDE the
+    -- button, so the button itself is bheight + manaH tall and the only gap we
+    -- need between rows is brspace. (add is kept only for the target-cell offset.)
     local add = rawget(_G, "HealBot_AddHeight") or 0
+    local manaH = get("bar2size", 0)
     return {
         w = get("bwidth", 122),
-        h = get("bheight", 22),
+        h = get("bheight", 22) + manaH,
         cols = get("numcols", 2),
         cspace = get("bcspace", 3),
         rspace = get("brspace", 0),
         add = add,
         showHeader = get("ShowHeader", 0),
-        manaH = get("bar2size", 0),
+        manaH = manaH,
     }
 end
 
@@ -821,8 +949,9 @@ local function ConfigureHeader(h)
     h:SetAttribute("templateType", "Button")
     h:SetAttribute("xOffset", 0)
     -- For point TOP, configureChildren places the next bar at -yOffset below the
-    -- previous, so yOffset is the positive row gap (brspace + extra bar height).
-    h:SetAttribute("yOffset", d.rspace + d.add)
+    -- previous. The mana strip and icons are inside the button now, so the row
+    -- gap is just brspace (the button height already includes the mana strip).
+    h:SetAttribute("yOffset", d.rspace)
     h:SetAttribute("point", "TOP")
     h:SetAttribute("sortMethod", "INDEX")
     h:SetAttribute("maxColumns", d.cols)
@@ -1267,10 +1396,16 @@ local function UpdateTargetCell(dims, safe)
     local vb = visual.targetVB
     if not vb then vb = MakeVisualButton(visual); visual.targetVB = vb end
     local hasTarget = UnitExists and UnitExists("target")
-    -- Skip when the target is yourself: your own unit is already a bar in the
-    -- panel, so a duplicate "target" cell for the player looks odd.
-    if hasTarget and UnitIsUnit and UnitIsUnit("target", "player") then
-        hasTarget = false
+    -- Skip when the target is yourself or a raid/party member: those units are
+    -- already bars in the panel, so a duplicate "target" cell is redundant.
+    if hasTarget then
+        if UnitIsUnit and UnitIsUnit("target", "player") then
+            hasTarget = false
+        elseif UnitInRaid and UnitInRaid("target") then
+            hasTarget = false
+        elseif UnitInParty and UnitInParty("target") then
+            hasTarget = false
+        end
     end
     if not hasTarget then
         vb:Hide()
@@ -1285,8 +1420,8 @@ local function UpdateTargetCell(dims, safe)
     if safe then
         targetBtn:ClearAllPoints()
         -- Mana bar now lives inside each button (bottom strip), so the header's
-        -- bottom edge already clears it; no extra mana offset is needed here.
-        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -(dims.rspace + dims.add))
+        -- bottom edge already clears it; only a plain row gap is needed here.
+        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -dims.rspace)
         BindClicks(targetBtn, 60)
     end
     SyncVisual(vb, targetBtn)
@@ -1402,11 +1537,11 @@ local function UpdaterTick(self, elapsed)
     -- The layout sliders (columns, row gap, column gap) change numcols/brspace/
     -- bcspace WITHOUT changing Current_Skin, so ConfigureHeader does not re-run.
     -- Watch a combined key and refresh the layout attributes when any changes.
-    local layoutKey = table.concat({ dims.cols, dims.rspace + dims.add, dims.cspace }, ",")
+    local layoutKey = table.concat({ dims.cols, dims.rspace, dims.cspace }, ",")
     if safe and layoutKey ~= lastLayoutKey then
         lastLayoutKey = layoutKey
         header:SetAttribute("maxColumns", dims.cols)
-        header:SetAttribute("yOffset", dims.rspace + dims.add)
+        header:SetAttribute("yOffset", dims.rspace)
         header:SetAttribute("columnSpacing", dims.cspace)
     end
     -- The header computed its own height from child1 BEFORE we sized the
@@ -1530,6 +1665,23 @@ function HealBot_SecurePanel_Diag()
         end
     end
     DEFAULT_CHAT_FRAME:AddMessage("  children found = " .. found)
+    -- Range diagnostic: which heal spell we range-check with, and the raw
+    -- HealBot_UnitInRange result for the first few units (1=in,0=out,-1=hidden).
+    local rsp = HBSD_RangeSpell()
+    local rline = "  range spell=" .. tostring(rsp)
+    for i = 1, 3 do
+        local b = header:GetAttribute("child" .. i)
+        if b then
+            local u = SecureButton_GetUnit(b)
+            local val
+            if rsp and HealBot_UnitInRange then
+                local ok, v = pcall(HealBot_UnitInRange, rsp, u)
+                val = ok and tostring(v) or "err"
+            else val = "n/a" end
+            rline = rline .. string.format(" [%s:%s]", tostring(u), val)
+        end
+    end
+    DEFAULT_CHAT_FRAME:AddMessage(rline)
     -- Exact computed layout + actual header attributes + measured pitch, so the
     -- spacing can be compared against HealBot's own values numerically.
     local d = SkinDims()
