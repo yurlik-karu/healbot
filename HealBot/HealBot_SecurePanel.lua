@@ -18,17 +18,21 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v106-cleanup-dbg"
+HealBot_SecurePanel.VERSION = "v107-group-headers"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP] loaded " .. HealBot_SecurePanel.VERSION .. "|r")
 end
 
-local header = nil        -- the SecureGroupHeader (owns the secure buttons)
+local header = nil        -- primary secure header (== headers[1]); owns secure buttons
+local headers = {}        -- ordered list of active secure headers (flat=1, subgroups=1..8 + pets)
+local HEADERS = {}        -- fixed pool of secure headers + labels, created once
+local labels = {}         -- tainted label frames, one per header (index-aligned with headers)
 local visual = nil        -- tainted container for the visual layer
 local handle = nil        -- movable drag grip (tainted) that repositions header
 local targetBtn = nil     -- standalone secure button bound to unit="target"
+local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
 -- When the player's talent spec changes, HealBot rebuilds its binds from
@@ -1078,9 +1082,8 @@ local function SkinDims()
     }
 end
 
-local function ConfigureHeader(h)
+local function ConfigureHeader(h, entry)
     local d = SkinDims()
-    h:SetAttribute("name", "HealBotSecureBar")
     h:SetAttribute("template", "SecureUnitButtonTemplate")
     h:SetAttribute("templateType", "Button")
     h:SetAttribute("xOffset", 0)
@@ -1111,11 +1114,133 @@ local function ConfigureHeader(h)
         child:SetWidth(dd.w)
         child:SetHeight(dd.h)
     end
-    h:SetAttribute("showRaid", true)
-    h:SetAttribute("showParty", true)
-    h:SetAttribute("showPlayer", true)
-    h:SetAttribute("showSolo", true)
+    -- Inclusion flags. entry.kind: "all" (flat), "raid" (one subgroup via
+    -- groupFilter), "pet" (all pets).
+    if entry.kind == "pet" then
+        h:SetAttribute("showRaid", false)
+        h:SetAttribute("showParty", false)
+        h:SetAttribute("showPlayer", false)
+        h:SetAttribute("showSolo", false)
+        h:SetAttribute("showPet", true)
+        h:SetAttribute("groupFilter", nil)
+    elseif entry.kind == "raid" then
+        h:SetAttribute("showRaid", true)
+        h:SetAttribute("showParty", false)
+        h:SetAttribute("showPlayer", true)
+        h:SetAttribute("showSolo", false)
+        h:SetAttribute("showPet", false)
+        h:SetAttribute("groupFilter", entry.filter)
+    else  -- "all"
+        h:SetAttribute("showRaid", true)
+        h:SetAttribute("showParty", true)
+        h:SetAttribute("showPlayer", true)
+        h:SetAttribute("showSolo", true)
+        h:SetAttribute("showPet", false)
+        h:SetAttribute("groupFilter", nil)
+    end
 end
+
+-- Which raid subgroups (1..8) currently have at least one member, with counts.
+local function GroupsPresent()
+    local present = {}
+    local n = GetNumRaidMembers and GetNumRaidMembers() or 0
+    if n == 0 then return present end
+    for i = 1, n do
+        local _, _, grp = GetRaidRosterInfo(i)
+        if grp and grp >= 1 and grp <= 8 then
+            present[grp] = (present[grp] or 0) + 1
+        end
+    end
+    return present
+end
+
+-- A stable signature of the current header plan (mode + which subgroups are
+-- present), so RebuildHeaders only runs when the plan actually changes.
+local function PlanSignature(mode, present)
+    if mode ~= "subgroups" then return mode end
+    local parts = { mode }
+    for g = 1, 8 do if present[g] then parts[#parts + 1] = g end end
+    return table.concat(parts, ",")
+end
+
+-- (Re)build the active header stack for the current mode. Out of combat only.
+-- mode "flat": one header (headers[1]) showing everyone. mode "subgroups":
+-- headers[1..8] for the present raid subgroups + headers[9] for pets, stacked
+-- top-to-bottom with a tainted label above each.
+local activeHeaders = {}     -- ordered {h, label, entry, count} currently shown
+local lastPlanSig = nil
+local function RebuildHeaders(force)
+    if InCombatLockdown and InCombatLockdown() then return end
+    local cfg = Healbot_Config_Skins
+    local sk = cfg and cfg.Current_Skin
+    local showHeader = cfg and cfg.ShowHeader and cfg.ShowHeader[sk] == 1
+    local inRaid = (GetNumRaidMembers and GetNumRaidMembers() or 0) > 0
+    local mode = (showHeader and inRaid) and "subgroups" or "flat"
+    local present = GroupsPresent()
+    local sig = PlanSignature(mode, present)
+    if not force and sig == lastPlanSig and #activeHeaders > 0 then return end
+    lastPlanSig = sig
+
+    -- Build the plan: ordered list of {kind, filter, label, count}.
+    local plan = {}
+    if mode == "subgroups" then
+        for g = 1, 8 do
+            if present[g] then
+                plan[#plan + 1] = {
+                    kind = "raid", filter = tostring(g),
+                    label = (HEALBOT_OPTIONS_GROUPHEALS or "Группа") .. " " .. g,
+                    count = present[g],
+                }
+            end
+        end
+        plan[#plan + 1] = { kind = "pet", label = HEALBOT_OPTIONS_PETHEALS or "Питомцы", count = 0 }
+    else
+        plan[#plan + 1] = { kind = "all", label = nil, count = 0 }
+    end
+
+    -- Map plan entries onto the header pool (headers[1..POOL]). Show the first
+    -- #plan headers, hide the rest.
+    activeHeaders = {}
+    for idx = 1, #HEADERS do
+        local hd = HEADERS[idx]
+        local e = plan[idx]
+        if e then
+            hd.h:SetAttribute("name", "HealBotSecureBar" .. idx)
+            ConfigureHeader(hd.h, e)
+            if e.label then hd.label.label:SetText(e.label); hd.label:Show() else hd.label:Hide() end
+            activeHeaders[#activeHeaders + 1] = { h = hd.h, label = hd.label, entry = e }
+        else
+            hd.h:Hide()
+            hd.label:Hide()
+        end
+    end
+
+    -- Anchor the stack: first header to the handle, each next below the previous
+    -- visible header's label. (Secure->secure anchors are allowed; done out of
+    -- combat.) header (== headers[1]) stays a valid alias for legacy callers.
+    local prev = nil
+    for _, a in ipairs(activeHeaders) do
+        a.h:ClearAllPoints()
+        a.label:ClearAllPoints()
+        if not prev then
+            a.h:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
+            a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+        else
+            a.h:SetPoint("TOPLEFT", prev.label, "BOTTOMLEFT", 0, -2)
+            a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+        end
+        prev = a.label
+    end
+    header = activeHeaders[1] and activeHeaders[1].h or HEADERS[1].h
+end
+
+-- The bottom-most visible header, so the target/focus cells anchor below it.
+local function LastHeader()
+    return activeHeaders[#activeHeaders] and activeHeaders[#activeHeaders].h or header
+end
+
+-- The header pool is created once in CreateFrames; HEADERS is the pool table.
+
 
 -- Mirror the classic panel's anchor exactly (see HealBot_Action_setPoint), so
 -- the SecurePanel sits on top of the classic HealBot bars and follows the same
@@ -1151,21 +1276,42 @@ function AnchorHeaderToHandle()
     header:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
 end
 
+local POOL = 9   -- 8 raid subgroups + 1 pets header (flat mode uses only [1])
+
 local function CreateFrames()
     if header then return end
-    -- Header created by tainted code but with a Blizzard template. Never anchor
+    -- Header pool: POOL secure headers, each with a tainted label above it.
+    -- Flat mode uses only pool[1]; subgroup mode shows a contiguous prefix.
+    -- Created by tainted code but with a Blizzard template. Never anchor
     -- a secure frame to a movable frame; anchor to UIParent (same as classic).
-    header = CreateFrame("Frame", "HealBot_SecurePanelHeader", UIParent, "SecureRaidGroupHeaderTemplate")
-    -- MEDIUM strata (same as the classic HealBot_Action panel) so the panel
-    -- behaves like a normal window: other windows can cover it. The secure
-    -- buttons stay above the visual layer via frame LEVEL within this strata.
-    header:SetFrameStrata("MEDIUM")
-    -- The secure buttons must be ABOVE the visual layer so they reliably become
-    -- the mouse focus (single-click cast + tooltip). They are transparent, so
-    -- the visuals drawn below still show through.
-    header:SetFrameLevel(25)
-    header:SetWidth(320)
-    header:SetHeight(440)
+    for idx = 1, POOL do
+        local name = idx == 1 and "HealBot_SecurePanelHeader" or ("HealBot_SecurePanelHeader" .. idx)
+        local h = CreateFrame("Frame", name, UIParent, "SecureRaidGroupHeaderTemplate")
+        -- MEDIUM strata (same as the classic HealBot_Action panel) so the panel
+        -- behaves like a normal window: other windows can cover it. The secure
+        -- buttons stay above the visual layer via frame LEVEL within this strata.
+        h:SetFrameStrata("MEDIUM")
+        -- The secure buttons must be ABOVE the visual layer so they reliably become
+        -- the mouse focus (single-click cast + tooltip). They are transparent, so
+        -- the visuals drawn below still show through.
+        h:SetFrameLevel(25)
+        h:SetWidth(320)
+        h:SetHeight(440)
+        h:Hide()
+        -- Tainted label above the header (shown only in subgroup mode).
+        local lab = CreateFrame("Frame", name .. "Label", UIParent)
+        lab:SetFrameStrata("MEDIUM")
+        lab:SetFrameLevel(25)
+        lab:SetHeight(14)
+        lab:SetWidth(120)
+        lab:Hide()
+        local fs = lab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetPoint("BOTTOMLEFT", lab, "BOTTOMLEFT", 0, 0)
+        fs:SetTextColor(0.8, 0.8, 0.8)
+        lab.label = fs
+        HEADERS[idx] = { h = h, label = lab }
+    end
+    header = HEADERS[1].h
     -- Position is applied after the handle is created (header anchors to it).
 
     -- Visual layer: a separate tainted frame, higher level so it draws over the
@@ -1283,17 +1429,22 @@ local pendingFrames = 0
 -- the focus is the button itself or a child highlight of it. (Comparing the
 -- focus against header:GetAttribute("childN") objects failed to match here.)
 -- Resolve the unit under the mouse, but ONLY for our secure buttons. Our
--- SecureGroupHeader names its children "HealBot_SecurePanelHeaderUnitButton<N>",
--- so a frame whose name starts with that prefix is one of ours. This is the
--- most reliable check: the mouse focus is the named button itself (confirmed by
--- diag), and it avoids false positives from Blizzard's CompactRaidFrame.
-local OUR_BTN_PREFIX = "HealBot_SecurePanelHeaderUnitButton"
+-- SecureGroupHeader names its children "<headerName>UnitButton<N>", e.g.
+-- "HealBot_SecurePanelHeaderUnitButton1" (flat) or
+-- "HealBot_SecurePanelHeader3UnitButton2" (subgroup header 3). So a frame whose
+-- name starts with our header prefix AND contains "UnitButton" is one of ours.
+-- This is the most reliable check: the mouse focus is the named button itself
+-- (confirmed by diag), and it avoids false positives from Blizzard's
+-- CompactRaidFrame.
+local OUR_HDR_PREFIX = "HealBot_SecurePanelHeader"
 local TARGET_BTN_NAME = "HealBot_SecurePanelTargetBtn"
 local function IsOurButton(f)
     if not (f and f.GetName) then return false end
     local n = f:GetName()
     if not n then return false end
-    return strsub(n, 1, #OUR_BTN_PREFIX) == OUR_BTN_PREFIX or n == TARGET_BTN_NAME
+    if n == TARGET_BTN_NAME then return true end
+    return strsub(n, 1, #OUR_HDR_PREFIX) == OUR_HDR_PREFIX
+        and string.find(n, "UnitButton", 1, true) ~= nil
 end
 local function ResolveFocusUnit(mf)
     local f = mf
@@ -1567,7 +1718,7 @@ local function UpdateTargetCell(dims, safe)
         targetBtn:ClearAllPoints()
         -- Mana bar now lives inside each button (bottom strip), so the header's
         -- bottom edge already clears it; only a plain row gap is needed here.
-        targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -dims.rspace)
+        targetBtn:SetPoint("TOPLEFT", LastHeader(), "BOTTOMLEFT", 0, -dims.rspace)
         BindClicks(targetBtn, 60)
     end
     SyncVisual(vb, targetBtn)
@@ -1600,7 +1751,8 @@ local function UpdaterTick(self, elapsed)
     -- header layout attributes (this also re-triggers the layout).
     local curSkin = Healbot_Config_Skins and Healbot_Config_Skins.Current_Skin
     if safe and lastSkin and curSkin and curSkin ~= lastSkin then
-        ConfigureHeader(header)
+        RebuildHeaders(true)
+        for _, a in ipairs(activeHeaders) do a.h:Hide(); a.h:Show() end
         lastUpc = nil
     end
     lastSkin = curSkin
@@ -1627,7 +1779,9 @@ local function UpdaterTick(self, elapsed)
     local numRaid = GetNumRaidMembers and GetNumRaidMembers() or 0
     local numParty = GetNumPartyMembers and GetNumPartyMembers() or 0
     local inRaid = (UnitInRaid and UnitInRaid("player")) or 0
-    local groupSig = table.concat({ numRaid, numParty, inRaid }, "/")
+    local _cfg = Healbot_Config_Skins
+    local _showHdr = (_cfg and _cfg.ShowHeader and _cfg.ShowHeader[_cfg.Current_Skin]) or 0
+    local groupSig = table.concat({ numRaid, numParty, inRaid, _showHdr }, "/")
     -- Actual number of units the header should display (raid members, or party
     -- members + self). Used for column balancing below; we must NOT derive it
     -- from shownCount, which is itself capped by unitsPerColumn (deadlock).
@@ -1635,35 +1789,50 @@ local function UpdaterTick(self, elapsed)
     if groupSig ~= lastGroupSig then
         lastGroupSig = groupSig
         if safe then
-            -- Force a FULL secure re-layout. header:Show() alone is a no-op on
-            -- an already-shown header (Blizzard does not re-run the layout), so
-            -- we do the same Hide->Show cycle /hbsec does, which re-initializes
-            -- the group layout for the new roster (party/raid/LFG/BG/arena).
+            -- Roster changed: rebuild the header plan (subgroups may have
+            -- appeared/disappeared) and force a FULL secure re-layout of every
+            -- active header. header:Show() alone is a no-op on an already-shown
+            -- header (Blizzard does not re-run the layout), so we do the same
+            -- Hide->Show cycle /hbsec does for each, which re-initializes the
+            -- group layout for the new roster (party/raid/LFG/BG/arena).
             lastUpc = nil
-            header:Hide()
-            header:Show()
+            RebuildHeaders(true)
+            for _, a in ipairs(activeHeaders) do
+                a.h:Hide()
+                a.h:Show()
+            end
         end
     end
     local shownCount = 0
-    for i = 1, MAX do
-        local b = header:GetAttribute("child" .. i)
-        if b and b:IsShown() then
-            shownCount = shownCount + 1
-            -- SecureUnitButtonTemplate has no intrinsic size; size it from the
-            -- skin. SetWidth/SetHeight are PROTECTED on a secure button, so this
-            -- must only run out of combat (guarded by `safe`); the one-shot
-            -- relayout re-runs it after the next combat exit.
-            if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
-                b:SetWidth(dims.w)
-                b:SetHeight(dims.h)
-                needRelayout = true
+    -- Iterate every active header, assigning a running GLOBAL index into the
+    -- visual.vb pool so each secure child maps to exactly one visual button.
+    local gidx = 0
+    for _, a in ipairs(activeHeaders) do
+        local cnt = 0
+        for i = 1, MAX do
+            local b = a.h:GetAttribute("child" .. i)
+            if b and b:IsShown() then
+                gidx = gidx + 1
+                cnt = cnt + 1
+                shownCount = shownCount + 1
+                -- SecureUnitButtonTemplate has no intrinsic size; size it from
+                -- the skin. SetWidth/SetHeight are PROTECTED on a secure button,
+                -- so this must only run out of combat (guarded by `safe`).
+                if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
+                    b:SetWidth(dims.w)
+                    b:SetHeight(dims.h)
+                    needRelayout = true
+                end
+                if safe then BindClicks(b, gidx); ApplyResBind(b) end
+                SyncVisual(GetVisualButton(gidx), b)
+            elseif visual.vb[gidx + 1] then
+                visual.vb[gidx + 1]:Hide()
             end
-            if safe then BindClicks(b, i); ApplyResBind(b) end
-            SyncVisual(GetVisualButton(i), b)
-        elseif visual.vb[i] then
-            visual.vb[i]:Hide()
         end
+        a.count = cnt
     end
+    -- Hide any leftover visual buttons beyond the ones we just used.
+    for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
     UpdateTargetCell(dims, safe)
     -- Keep columns balanced like HealBot (ceil(count/cols) bars per column).
     -- maxColumns must follow the slider too: the "Колонок" slider changes
@@ -1673,12 +1842,21 @@ local function UpdaterTick(self, elapsed)
     -- every tick.
     -- Balance columns like HealBot (ceil(count/cols) per column), but compute
     -- the count from the ACTUAL group size, not shownCount (which is capped by
-    -- unitsPerColumn and would deadlock the value at the initial size).
-    local desiredUpc = math.max(1, math.ceil(groupSize / math.max(1, dims.cols)))
-    if safe and desiredUpc ~= lastUpc then
-        lastUpc = desiredUpc
-        header:SetAttribute("unitsPerColumn", desiredUpc)
-        header:SetAttribute("hbspRelayout", GetTime())
+    -- unitsPerColumn and would deadlock the value at the initial size). Each
+    -- header balances its own subgroup count independently.
+    local upcKey = tostring(dims.cols)
+    for _, a in ipairs(activeHeaders) do
+        local gs = a.count
+        if gs == 0 then
+            -- Flat/pets header with no reliable per-header size yet: use the
+            -- overall group size for the flat header, else skip.
+            gs = (a.entry.kind == "all") and groupSize or 1
+        end
+        local desiredUpc = math.max(1, math.ceil(gs / math.max(1, dims.cols)))
+        if safe and a.h:GetAttribute("unitsPerColumn") ~= desiredUpc then
+            a.h:SetAttribute("unitsPerColumn", desiredUpc)
+            a.h:SetAttribute("hbspRelayout", GetTime())
+        end
     end
     -- The layout sliders (columns, row gap, column gap) change numcols/brspace/
     -- bcspace WITHOUT changing Current_Skin, so ConfigureHeader does not re-run.
@@ -1686,9 +1864,11 @@ local function UpdaterTick(self, elapsed)
     local layoutKey = table.concat({ dims.cols, dims.rspace, dims.cspace }, ",")
     if safe and layoutKey ~= lastLayoutKey then
         lastLayoutKey = layoutKey
-        header:SetAttribute("maxColumns", dims.cols)
-        header:SetAttribute("yOffset", dims.rspace)
-        header:SetAttribute("columnSpacing", dims.cspace)
+        for _, a in ipairs(activeHeaders) do
+            a.h:SetAttribute("maxColumns", dims.cols)
+            a.h:SetAttribute("yOffset", dims.rspace)
+            a.h:SetAttribute("columnSpacing", dims.cspace)
+        end
     end
     -- The header computed its own height from child1 BEFORE we sized the
     -- children, so on the very first enable it collapsed to height 0 and the
@@ -1696,7 +1876,9 @@ local function UpdaterTick(self, elapsed)
     -- to recompute its layout (Show on an already-shown frame re-runs the
     -- SecureGroupHeader update). One-shot: only right after first sizing.
     if needRelayout then
-        header:SetAttribute("hbspRelayout", GetTime())
+        for _, a in ipairs(activeHeaders) do
+            a.h:SetAttribute("hbspRelayout", GetTime())
+        end
     end
     if rebindCountdown > 0 then rebindCountdown = rebindCountdown - 1 end
     -- NOTE: UpdateTooltip is driven every frame by the guard below, not here
@@ -1755,14 +1937,14 @@ function HealBot_SecurePanel_Toggle()
         if HealBot_Action then HealBot_Action:Hide() end
         -- Set attributes BEFORE Show. Show() triggers the layout, which creates
         -- the children using the template already set here.
-        ConfigureHeader(header)
+        RebuildHeaders(true)
         -- Force the updater to recompute the dynamic layout attrs (maxColumns /
         -- unitsPerColumn / spacing) on the next tick; otherwise the cached
         -- lastUpc/lastLayoutKey from a previous session can leave everything in
         -- a single column after a re-enable.
         lastUpc = nil
         lastLayoutKey = nil
-        header:Show()
+        for _, a in ipairs(activeHeaders) do a.h:Show() end
         visual:Show()
         if handle then handle:Show() end
         if targetBtn then targetBtn:Show() end
@@ -1770,7 +1952,7 @@ function HealBot_SecurePanel_Toggle()
         if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
         DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
     else
-        header:Hide()
+        for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
         visual:Hide()
         if handle then handle:Hide() end
         if targetBtn then targetBtn:Hide() end
@@ -1795,6 +1977,11 @@ function HealBot_SecurePanel_Diag()
         tostring(hx and math.floor(hx)), tostring(hy and math.floor(hy)),
         tostring(math.floor(header:GetWidth())), tostring(math.floor(header:GetHeight())),
         tostring(p1)))
+    local hdrDesc = {}
+    for _, a in ipairs(activeHeaders) do
+        hdrDesc[#hdrDesc + 1] = string.format("%s(%s)", tostring(a.entry.kind == "raid" and a.entry.filter or a.entry.kind), tostring(a.count or "?"))
+    end
+    DEFAULT_CHAT_FRAME:AddMessage(string.format("  headers=%d active=[%s]", #activeHeaders, table.concat(hdrDesc, " ")))
     local found = 0
     for i = 1, MAX do
         local b = header:GetAttribute("child" .. i)
