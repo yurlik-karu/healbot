@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v109-possess-name"
+HealBot_SecurePanel.VERSION = "v110-stack-anchor"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1242,7 +1242,6 @@ local function RebuildHeaders(force)
         local hd = HEADERS[idx]
         local e = plan[idx]
         if e then
-            hd.h:SetAttribute("name", "HealBotSecureBar" .. idx)
             ConfigureHeader(hd.h, e)
             if e.label then hd.label.label:SetText(e.label); hd.label:Show() else hd.label:Hide() end
             activeHeaders[#activeHeaders + 1] = { h = hd.h, label = hd.label, entry = e }
@@ -1252,21 +1251,23 @@ local function RebuildHeaders(force)
         end
     end
 
-    -- Anchor the stack: first header to the handle, each next below the previous
-    -- visible header's label. (Secure->secure anchors are allowed; done out of
-    -- combat.) header (== headers[1]) stays a valid alias for legacy callers.
+    -- Anchor the stack. The SecureGroupHeader resizes itself to fit its
+    -- children, so chaining each header to the PREVIOUS HEADER'S BOTTOM stacks
+    -- them with no overlap (the anchor is live, so it follows as the upper
+    -- header grows/shrinks). Each label sits just above its own header's top.
+    -- (Chaining to the previous label was wrong: the label is at the header's
+    -- TOP, so the next header landed on the previous header's bars.)
     local prev = nil
     for _, a in ipairs(activeHeaders) do
         a.h:ClearAllPoints()
         a.label:ClearAllPoints()
         if not prev then
             a.h:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
-            a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
         else
-            a.h:SetPoint("TOPLEFT", prev.label, "BOTTOMLEFT", 0, -2)
-            a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+            a.h:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -2)
         end
-        prev = a.label
+        a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+        prev = a.h
     end
     header = activeHeaders[1] and activeHeaders[1].h or HEADERS[1].h
 end
