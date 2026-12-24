@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v126-possess-singlecol"
+HealBot_SecurePanel.VERSION = "v127-swap-diag"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2473,6 +2473,13 @@ end
 
 function HealBot_SecurePanel_Diag()
     if not header then DEFAULT_CHAT_FRAME:AddMessage("[HBSP] no header (turn on with /hbsec)") return end
+    -- Possession swap state: the ground truth for why the layout is what it is.
+    DEFAULT_CHAT_FRAME:AddMessage(string.format(
+        "|cffff8800[HBSP swap]|r possessSwap=%s possessing=%s inCombat=%s headers=%d hdrShown=%s pets=%d",
+        tostring(possessSwap), tostring(HBSD_IsPossessing()),
+        tostring(InCombatLockdown and InCombatLockdown()),
+        #activeHeaders, tostring(header:IsShown()),
+        (function() local n = 0; for i = 1, PETPOOL do if petBtns[i] and petBtns[i]:IsShown() then n = n + 1 end end return n end)()))
     -- Possession probe: dump what each unit token resolves to (name + HP), so
     -- we can tell whether the real controllable NPCs are partyN/raidN or the
     -- partypetN/raidpetN tokens during a possession mini-game.
