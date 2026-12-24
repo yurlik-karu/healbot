@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v125-veh-probe"
+HealBot_SecurePanel.VERSION = "v126-possess-singlecol"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1476,25 +1476,22 @@ function AnchorGridWithTail(groups, tail)
     -- target overlaps the first pet.
     -- When there are NO group blocks (possession mini-game: the group header is
     -- hidden and the NPC/pet buttons ARE the main grid), the tail becomes the
-    -- primary column laid out below the handle with `groupsPerCol` per column.
+    -- primary column. Stack it as a SINGLE vertical column below the handle --
+    -- wrapping horizontally by numcols makes the plate unreadable here, and the
+    -- NPC count is small, so one column is the predictable layout.
     if #tail > 0 then
         if not colTop[1] then
-            local tTop, tPrev = {}, {}
-            for k, item in ipairs(tail) do
+            local prevTail = nil
+            for _, item in ipairs(tail) do
                 local f = item.f
                 if f then
-                    local col = math.ceil(k / groupsPerCol)
-                    local row = ((k - 1) % groupsPerCol) + 1
                     f:ClearAllPoints()
-                    if col == 1 and row == 1 then
+                    if not prevTail then
                         f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-                    elseif row == 1 then
-                        f:SetPoint("TOPLEFT", tTop[col - 1], "TOPLEFT", (d.w + d.cspace), 0)
                     else
-                        f:SetPoint("TOPLEFT", tPrev[col], "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
+                        f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
                     end
-                    tTop[col] = tTop[col] or f
-                    tPrev[col] = f
+                    prevTail = f
                 end
             end
         else
@@ -2137,7 +2134,8 @@ local function UpdatePets(dims, safe)
         end
     end
     if petsLabel then
-        if n > 0 then petsLabel:Show() else petsLabel:Hide() end
+        if possessSwap then petsLabel:Hide()
+        elseif n > 0 then petsLabel:Show() else petsLabel:Hide() end
     end
     return n
 end
@@ -2173,8 +2171,13 @@ local function AnchorFullGrid(showTarget, petCount)
         targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
     end
     if petCount > 0 and petsLabel then
-        petsLabel:ClearAllPoints()
-        petsLabel:SetPoint("BOTTOMLEFT", petBtns[1], "TOPLEFT", 0, 1)
+        if possessSwap then
+            petsLabel:Hide()
+        else
+            petsLabel:Show()
+            petsLabel:ClearAllPoints()
+            petsLabel:SetPoint("BOTTOMLEFT", petBtns[1], "TOPLEFT", 0, 1)
+        end
     end
 end
 
