@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v124-possess-swap"
+HealBot_SecurePanel.VERSION = "v125-veh-probe"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2478,8 +2478,13 @@ function HealBot_SecurePanel_Diag()
         local function probe(u)
             if not (UnitExists and UnitExists(u)) then return end
             local hp, maxhp = (UnitHealth and UnitHealth(u)) or -1, (UnitHealthMax and UnitHealthMax(u)) or -1
-            DEFAULT_CHAT_FRAME:AddMessage(string.format("  %-12s name=%s hp=%s/%s",
-                u, tostring(UnitName and UnitName(u)), tostring(hp), tostring(maxhp)))
+            local veh = "?"
+            if UnitHasVehicleUI then
+                local ok, v = pcall(UnitHasVehicleUI, u)
+                veh = ok and tostring(v) or "err"
+            end
+            DEFAULT_CHAT_FRAME:AddMessage(string.format("  %-12s name=%s hp=%s/%s veh=%s",
+                u, tostring(UnitName and UnitName(u)), tostring(hp), tostring(maxhp), veh))
         end
         probe("player"); probe("pet")
         local np = GetNumPartyMembers and GetNumPartyMembers() or 0
