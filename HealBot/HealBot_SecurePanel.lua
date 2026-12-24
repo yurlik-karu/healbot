@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v111-group-grid"
+HealBot_SecurePanel.VERSION = "v112-pets-in-group"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1151,14 +1151,14 @@ local function ConfigureHeader(h, entry)
         h:SetAttribute("showParty", true)
         h:SetAttribute("showPlayer", true)
         h:SetAttribute("showSolo", false)
-        h:SetAttribute("showPet", false)
+        h:SetAttribute("showPet", true)
         h:SetAttribute("groupFilter", nil)
     elseif entry.kind == "raid" then
         h:SetAttribute("showRaid", true)
         h:SetAttribute("showParty", false)
         h:SetAttribute("showPlayer", true)
         h:SetAttribute("showSolo", false)
-        h:SetAttribute("showPet", false)
+        h:SetAttribute("showPet", true)
         h:SetAttribute("groupFilter", entry.filter)
     else  -- "all"
         h:SetAttribute("showRaid", true)
@@ -1229,7 +1229,10 @@ local function RebuildHeaders(force)
                 }
             end
         end
-        plan[#plan + 1] = { kind = "pet", label = HEALBOT_OPTIONS_PETHEALS or "Питомцы", count = 0 }
+        -- Pets are NOT a separate block: a SecureGroupHeader shows a pet only
+        -- when its owner is shown in the SAME header, so showPet=true on each
+        -- group header places pets right after their owner (like the Sirus raid
+        -- frames). A pets-only header would be empty (no owners in it).
     elseif mode == "party" then
         -- A 5-man party (LFG/dungeon) is one group; the classic panel labels it
         -- "Группа 1". Pets are folded into the same header (showPlayer covers
