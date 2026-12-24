@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v114-target-block"
+HealBot_SecurePanel.VERSION = "v115-pets-block"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -33,6 +33,14 @@ local visual = nil        -- tainted container for the visual layer
 local handle = nil        -- movable drag grip (tainted) that repositions header
 local targetBtn = nil     -- standalone secure button bound to unit="target"
 local targetLabel = nil   -- tainted label above the target cell ("Моя цель")
+-- Raid/party pets aren't in the raid roster, so SecureGroupHeader can't show
+-- them. We add them as standalone secure buttons (like the target cell), shown
+-- as a "Питомцы" block after the target. Bound out of combat (unit attr is
+-- protected in combat), same lifecycle as the target cell.
+local PETPOOL = 20
+local petBtns = {}        -- pool of standalone pet secure buttons
+local petLabels = {}      -- label frame for the pets block (one, above first pet)
+local petsLabel = nil
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
@@ -47,6 +55,7 @@ local lastSkin = nil
 local lastUpc = nil
 local lastLayoutKey = nil
 local lastGroupSig = nil
+local lastGridSig = nil
 
 -- Possession/vehicle mini-games (Sirus): the player controls an NPC, so the
 -- "player" unit IS the NPC (its name/HP). We cache the real player's name while
@@ -1282,27 +1291,12 @@ end
 -- onto the handle.
 function AnchorHeaderStack()
     if not handle then return end
-    local d = SkinDims()
-    local groupsPerCol = math.max(1, d.cols)
-    local LABELH = 14
-    local colFirst = nil      -- first block of column 1 (top reference)
-    local prevInCol = nil
-    for k, a in ipairs(activeHeaders) do
-        a.h:ClearAllPoints()
+    local tail = {}
+    for _, a in ipairs(activeHeaders) do tail[#tail + 1] = a.h end
+    AnchorGrid(tail)
+    for _, a in ipairs(activeHeaders) do
         a.label:ClearAllPoints()
-        local col = math.ceil(k / groupsPerCol)
-        local row = ((k - 1) % groupsPerCol) + 1
-        if col == 1 and row == 1 then
-            a.h:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-            colFirst = a.h
-        elseif row == 1 then
-            -- New column: top-align with column 1 and shift right by whole blocks.
-            a.h:SetPoint("TOPLEFT", colFirst, "TOPLEFT", (col - 1) * (d.w + d.cspace), 0)
-        else
-            a.h:SetPoint("TOPLEFT", prevInCol, "BOTTOMLEFT", 0, -(LABELH + 2))
-        end
         a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
-        prevInCol = a.h
     end
 end
 
@@ -1318,6 +1312,43 @@ local function LastHeader()
     return lowest or header
 end
 
+-- Lay out an ordered list of "blocks" (secure header frames, the target cell,
+-- and pet cells) into the classic grid: `numcols` blocks stack top-to-bottom in
+-- a column before wrapping to the next column to the RIGHT. All columns are
+-- top-aligned; within a column each block hangs below the previous one in that
+-- column, with a label-height gap so labels don't overlap the bar above. The
+-- first block hangs below the handle by the same gap.
+--
+-- `tail` is the full ordered list of block frames (headers first, then target,
+-- then pets). Anchoring is live (each block anchors to a sibling), so once
+-- placed the blocks follow their neighbours as headers grow/shrink. Must run
+-- out of combat only (SetPoint on a secure button is combat-protected).
+function AnchorGrid(tail)
+    if not handle then return end
+    local d = SkinDims()
+    local groupsPerCol = math.max(1, d.cols)
+    local LABELH = 14
+    local colTop = {}     -- column -> first block frame (for top-aligning new rows)
+    local colPrev = {}    -- column -> last block placed (for stacking the next)
+    for k, f in ipairs(tail) do
+        if f then
+            local col = math.ceil(k / groupsPerCol)
+            local row = ((k - 1) % groupsPerCol) + 1
+            f:ClearAllPoints()
+            if col == 1 and row == 1 then
+                f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+            elseif row == 1 then
+                -- New column: top-align with the previous column's first block.
+                f:SetPoint("TOPLEFT", colTop[col - 1], "TOPLEFT", (d.w + d.cspace), 0)
+            else
+                f:SetPoint("TOPLEFT", colPrev[col], "BOTTOMLEFT", 0, -(LABELH + 2))
+            end
+            colTop[col] = colTop[col] or f
+            colPrev[col] = f
+        end
+    end
+end
+
 -- Anchor `frame` into the grid slot immediately AFTER the active group blocks
 -- (so the target/focus cell appears as its own labelled block in the flow, like
 -- the classic panel's "Моя цель"). Uses the same column math as
@@ -1325,33 +1356,10 @@ end
 -- anchor point (the frame's TOPLEFT) so the caller can place a label above it.
 function AnchorAfterGrid(frame)
     if not handle then return end
-    local d = SkinDims()
-    local groupsPerCol = math.max(1, d.cols)
-    local LABELH = 14
-    local k = #activeHeaders + 1
-    local col = math.ceil(k / groupsPerCol)
-    local row = ((k - 1) % groupsPerCol) + 1
-    frame:ClearAllPoints()
-    if col == 1 and row == 1 then
-        frame:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-    elseif row == 1 then
-        -- New column: top-align with the first block and shift right.
-        local first = activeHeaders[1] and activeHeaders[1].h
-        if first then
-            frame:SetPoint("TOPLEFT", first, "TOPLEFT", (col - 1) * (d.w + d.cspace), 0)
-        else
-            frame:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-        end
-    else
-        -- Below the block that sits one row up in this same column.
-        local aboveIdx = k - 1
-        local above = activeHeaders[aboveIdx] and activeHeaders[aboveIdx].h
-        if above then
-            frame:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -(LABELH + 2))
-        else
-            frame:SetPoint("TOPLEFT", LastHeader(), "BOTTOMLEFT", 0, -(LABELH + 2))
-        end
-    end
+    local tail = {}
+    for _, a in ipairs(activeHeaders) do tail[#tail + 1] = a.h end
+    tail[#tail + 1] = frame
+    AnchorGrid(tail)
 end
 
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
@@ -1546,6 +1554,32 @@ local function CreateFrames()
     -- an empty (no-target) button is inert. Only the tainted visual layer is
     -- toggled per tick, so target-cell visibility works even in combat.
     targetBtn:Show()
+
+    -- Pets: a pool of standalone secure buttons. Each is bound out of combat to
+    -- an existing pet unit token (own "pet", "partypetN", "raidpetN"); the unit
+    -- attribute is static per slot, so it keeps showing live HP in combat (like
+    -- the target cell). A single "Питомцы" label sits above the first pet.
+    for i = 1, PETPOOL do
+        local pb = CreateFrame("Button", "HealBot_SecurePanelPetBtn" .. i, UIParent, "SecureUnitButtonTemplate")
+        pb:SetFrameStrata("MEDIUM")
+        pb:SetFrameLevel(25)
+        pb:SetWidth(122)
+        pb:SetHeight(22)
+        pb:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
+        pb:Hide()
+        petBtns[i] = pb
+    end
+    petsLabel = CreateFrame("Frame", "HealBot_SecurePanelPetsLabel", UIParent)
+    petsLabel:SetFrameStrata("MEDIUM")
+    petsLabel:SetFrameLevel(25)
+    petsLabel:SetHeight(14)
+    petsLabel:SetWidth(120)
+    petsLabel:Hide()
+    local pls = petsLabel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pls:SetPoint("BOTTOMLEFT", petsLabel, "BOTTOMLEFT", 0, 0)
+    pls:SetTextColor(0.8, 0.8, 0.8)
+    pls:SetText(HEALBOT_OPTIONS_PETHEALS or "Питомцы")
+    petsLabel.label = pls
 end
 
 -- Tooltip driven by watching the mouse focus (the secure button under the
@@ -1571,11 +1605,13 @@ local pendingFrames = 0
 -- CompactRaidFrame.
 local OUR_HDR_PREFIX = "HealBot_SecurePanelHeader"
 local TARGET_BTN_NAME = "HealBot_SecurePanelTargetBtn"
+local PET_BTN_PREFIX = "HealBot_SecurePanelPetBtn"
 local function IsOurButton(f)
     if not (f and f.GetName) then return false end
     local n = f:GetName()
     if not n then return false end
     if n == TARGET_BTN_NAME then return true end
+    if strsub(n, 1, #PET_BTN_PREFIX) == PET_BTN_PREFIX then return true end
     return strsub(n, 1, #OUR_HDR_PREFIX) == OUR_HDR_PREFIX
         and string.find(n, "UnitButton", 1, true) ~= nil
 end
@@ -1821,8 +1857,9 @@ local lastUpdErr = nil
 -- secure unit button in combat); only the tainted visual layer is shown/hidden
 -- each tick, so the cell appears/disappears with the target even in combat.
 -- When there is no target the secure button is transparent and inert.
+-- Returns true if the target occupies a grid slot this tick.
 local function UpdateTargetCell(dims, safe)
-    if not targetBtn then return end
+    if not targetBtn then return false end
     local vb = visual.targetVB
     if not vb then vb = MakeVisualButton(visual); visual.targetVB = vb end
     local hasTarget = UnitExists and UnitExists("target")
@@ -1840,25 +1877,116 @@ local function UpdateTargetCell(dims, safe)
     if not hasTarget then
         vb:Hide()
         if targetLabel then targetLabel:Hide() end
-        return
+        return false
     end
     if safe and (targetBtn:GetWidth() ~= dims.w or targetBtn:GetHeight() ~= dims.h) then
         targetBtn:SetWidth(dims.w)
         targetBtn:SetHeight(dims.h)
     end
-    -- Re-anchor out of combat only; the anchor target (the handle / grid) is
-    -- fixed so the anchor stays valid through combat. The target cell is its own
-    -- labelled block placed in the grid slot right after the group blocks.
-    if safe then
-        AnchorAfterGrid(targetBtn)
-        BindClicks(targetBtn, 60)
-        if targetLabel then
-            targetLabel:ClearAllPoints()
-            targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
-        end
-    end
+    if safe then BindClicks(targetBtn, 60) end
     if targetLabel then targetLabel:Show() end
     SyncVisual(vb, targetBtn)
+    return true
+end
+
+-- Collect the pet unit tokens to show: own pet, then party pets, then raid pets.
+-- Only tokens that currently exist are returned. Capped at PETPOOL.
+local function CollectPetUnits()
+    local out = {}
+    -- Respect the skin's "Питомцев" (PetHeals) option, like the classic panel.
+    local cfg = Healbot_Config_Skins
+    if not (cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1) then
+        return out
+    end
+    if UnitExists and UnitExists("pet") then out[#out + 1] = "pet" end
+    local np = GetNumPartyMembers and GetNumPartyMembers() or 0
+    for i = 1, np do
+        local u = "partypet" .. i
+        if UnitExists(u) then out[#out + 1] = u end
+    end
+    local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
+    for i = 1, nr do
+        local u = "raidpet" .. i
+        if UnitExists(u) then out[#out + 1] = u end
+    end
+    return out
+end
+
+-- Bind a pet button's unit attribute (protected; out of combat only). Re-binds
+-- only when the token actually changed for that slot.
+local function BindPetUnit(btn, token)
+    if btn:GetAttribute("unit") ~= token then
+        btn:SetAttribute("unit", token)
+        btn.hbsp_bound = nil   -- force click rebind for the new unit
+    end
+end
+
+-- Sync the pet cells. Binds + sizes + anchors out of combat; only the tainted
+-- visual layer is toggled per tick so pets appear/disappear in combat too.
+-- Returns the number of pet slots in use this tick.
+local lastPetSig = nil
+local function UpdatePets(dims, safe)
+    local units = CollectPetUnits()
+    local n = math.min(#units, PETPOOL)
+    -- Re-bind (out of combat) whenever the roster of pet tokens changes.
+    local sig = table.concat(units, ",")
+    if safe and sig ~= lastPetSig then
+        lastPetSig = sig
+        for i = 1, PETPOOL do
+            local pb = petBtns[i]
+            if i <= n then
+                BindPetUnit(pb, units[i])
+                if pb:GetWidth() ~= dims.w or pb:GetHeight() ~= dims.h then
+                    pb:SetWidth(dims.w); pb:SetHeight(dims.h)
+                end
+                pb:Show()
+            elseif pb:GetAttribute("unit") then
+                pb:SetAttribute("unit", nil)
+                pb:Hide()
+            end
+        end
+    end
+    -- Visual layer: show/sync the first n pet buttons, hide the rest. Each pet
+    -- button owns its own visual object (like the target cell) so it never
+    -- collides with the group bars' visual.vb[1..MAX] slots.
+    for i = 1, PETPOOL do
+        local pb = petBtns[i]
+        if i <= n then
+            if not pb.hbsp_vb then pb.hbsp_vb = MakeVisualButton(visual) end
+            if safe then BindClicks(pb, 200 + i) end
+            SyncVisual(pb.hbsp_vb, pb)
+        else
+            if pb.hbsp_vb then pb.hbsp_vb:Hide() end
+        end
+    end
+    if petsLabel then
+        if n > 0 then petsLabel:Show() else petsLabel:Hide() end
+    end
+    return n
+end
+
+-- Anchor the full grid: group headers, then the target cell (if shown), then the
+-- pet block (if any). Runs out of combat only.
+local function AnchorFullGrid(showTarget, petCount)
+    local tail = {}
+    for _, a in ipairs(activeHeaders) do tail[#tail + 1] = a.h end
+    if showTarget then tail[#tail + 1] = targetBtn end
+    for i = 1, petCount do tail[#tail + 1] = petBtns[i] end
+    AnchorGrid(tail)
+    -- Labels follow their blocks.
+    for _, a in ipairs(activeHeaders) do
+        a.label:ClearAllPoints()
+        a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+    end
+    if showTarget and targetLabel then
+        targetLabel:ClearAllPoints()
+        targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
+    end
+    if petCount > 0 and petsLabel then
+        local firstPet = tail[#tail - petCount + 1]
+        petsLabel:ClearAllPoints()
+        petsLabel:SetPoint("BOTTOMLEFT", firstPet, "TOPLEFT", 0, 1)
+    end
 end
 
 local function UpdaterTick(self, elapsed)
@@ -1976,7 +2104,15 @@ local function UpdaterTick(self, elapsed)
     end
     -- Hide any leftover visual buttons beyond the ones we just used.
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
-    UpdateTargetCell(dims, safe)
+    local showTarget = UpdateTargetCell(dims, safe)
+    local petCount = UpdatePets(dims, safe)
+    -- Re-anchor the grid only when its shape changes (group count, target
+    -- visibility, pet count, or column count) -- not every tick.
+    local gridSig = table.concat({ #activeHeaders, showTarget and 1 or 0, petCount, dims.cols }, "/")
+    if safe and gridSig ~= lastGridSig then
+        lastGridSig = gridSig
+        AnchorFullGrid(showTarget, petCount)
+    end
     -- Balance columns like HealBot (ceil(count/cols) per column), but ONLY for
     -- the flat header: group headers are single-column by design (the group
     -- blocks themselves form the grid). Compute the count from the ACTUAL group
@@ -2095,6 +2231,10 @@ function HealBot_SecurePanel_Toggle()
         DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
     else
         for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
+        if not (InCombatLockdown and InCombatLockdown()) then
+            for i = 1, PETPOOL do petBtns[i]:Hide(); if petBtns[i].hbsp_vb then petBtns[i].hbsp_vb:Hide() end end
+        end
+        if petsLabel then petsLabel:Hide() end
         visual:Hide()
         if handle then handle:Hide() end
         if targetBtn then targetBtn:Hide() end
