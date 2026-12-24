@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v131-refactor-util"
+HealBot_SecurePanel.VERSION = "v132-live-preview"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2037,8 +2037,12 @@ local function UpdaterTick(self, elapsed)
     local showTarget = UpdateTargetCell(dims, safe)
     local petCount = UpdatePets(dims, safe)
     -- Re-anchor the grid only when its shape changes (group count, target
-    -- visibility, pet count, or column count) -- not every tick.
-    local gridSig = table.concat({ #activeHeaders, showTarget and 1 or 0, petCount, dims.cols }, "/")
+    -- visibility, pet count, column count, or bar size) -- not every tick.
+    -- Width/height are in the signature so dragging the skin's width/height
+    -- sliders re-spaces the group BLOCKS live (the block-to-block offset is
+    -- derived from the bar width), giving a true preview while the options
+    -- window is still open instead of only after it closes.
+    local gridSig = table.concat({ #activeHeaders, showTarget and 1 or 0, petCount, dims.cols, dims.w, dims.h }, "/")
     if safe and gridSig ~= lastGridSig then
         lastGridSig = gridSig
         AnchorFullGrid(showTarget, petCount)
