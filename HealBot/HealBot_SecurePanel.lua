@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v119-name-trunc"
+HealBot_SecurePanel.VERSION = "v120-empty-group-label"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2246,6 +2246,14 @@ local function UpdaterTick(self, elapsed)
             end
         end
         a.count = cnt
+        -- The raid roster can report a subgroup as populated (e.g. an offline
+        -- or just-removed member) while the secure header shows zero bars for
+        -- it. Drop the group's label in that case so no stray "Группа N"
+        -- heading floats over the grid. (Hiding the header itself is a
+        -- protected call; the label is a tainted frame, so this is safe.)
+        if a.label then
+            if cnt == 0 then a.label:Hide() else a.label:Show() end
+        end
     end
     -- Hide any leftover visual buttons beyond the ones we just used.
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
