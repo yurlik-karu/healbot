@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v110-stack-anchor"
+HealBot_SecurePanel.VERSION = "v111-group-grid"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1109,10 +1109,17 @@ local function ConfigureHeader(h, entry)
     h:SetAttribute("yOffset", d.rspace)
     h:SetAttribute("point", "TOP")
     h:SetAttribute("sortMethod", "INDEX")
-    h:SetAttribute("maxColumns", d.cols)
-    -- unitsPerColumn is set dynamically in the updater so columns stay balanced
-    -- (HealBot fills ceil(count/cols) per column). This is a safe default.
-    h:SetAttribute("unitsPerColumn", math.ceil(MAX / math.max(1, d.cols)))
+    -- Flat mode ("all") lays everyone out in the skin's columns. Group headers
+    -- (raid subgroup / party / pets) are a SINGLE column each: the group blocks
+    -- themselves form the grid (see the updater's block layout), so a group must
+    -- not split into its own columns.
+    if entry.kind == "all" then
+        h:SetAttribute("maxColumns", d.cols)
+        h:SetAttribute("unitsPerColumn", math.ceil(MAX / math.max(1, d.cols)))
+    else
+        h:SetAttribute("maxColumns", 1)
+        h:SetAttribute("unitsPerColumn", MAX)
+    end
     h:SetAttribute("columnSpacing", d.cspace)
     -- Size children from the header itself (Blizzard's secure code applies
     -- these when a child is created, including a unit that joins mid-combat,
@@ -1194,6 +1201,7 @@ local activeHeaders = {}     -- ordered {h, label, entry, count} currently shown
 local lastPlanSig = nil
 local function RebuildHeaders(force)
     if InCombatLockdown and InCombatLockdown() then return end
+    local d = SkinDims()
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local showHeader = cfg and cfg.ShowHeader and cfg.ShowHeader[sk] == 1
@@ -1251,30 +1259,46 @@ local function RebuildHeaders(force)
         end
     end
 
-    -- Anchor the stack. The SecureGroupHeader resizes itself to fit its
-    -- children, so chaining each header to the PREVIOUS HEADER'S BOTTOM stacks
-    -- them with no overlap (the anchor is live, so it follows as the upper
-    -- header grows/shrinks). Each label sits just above its own header's top.
-    -- (Chaining to the previous label was wrong: the label is at the header's
-    -- TOP, so the next header landed on the previous header's bars.)
-    local prev = nil
-    for _, a in ipairs(activeHeaders) do
+    -- Arrange the group blocks in a grid like the classic panel: each group is
+    -- a single-column block (ConfigureHeader sets maxColumns=1), and `numcols`
+    -- blocks stack top-to-bottom in a column before wrapping to the next column
+    -- to the RIGHT (classic raid-frame behaviour). All columns are top-aligned;
+    -- within a column each block hangs below the previous one. A vertical gap
+    -- equal to the label height keeps each group's label off the bar above it.
+    local groupsPerCol = math.max(1, d.cols)
+    local LABELH = 14
+    local colFirst = nil      -- first block of column 1 (top reference)
+    local prevInCol = nil
+    for k, a in ipairs(activeHeaders) do
         a.h:ClearAllPoints()
         a.label:ClearAllPoints()
-        if not prev then
-            a.h:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
+        local col = math.ceil(k / groupsPerCol)
+        local row = ((k - 1) % groupsPerCol) + 1
+        if col == 1 and row == 1 then
+            a.h:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+            colFirst = a.h
+        elseif row == 1 then
+            -- New column: top-align with column 1 and shift right by whole blocks.
+            a.h:SetPoint("TOPLEFT", colFirst, "TOPLEFT", (col - 1) * (d.w + d.cspace), 0)
         else
-            a.h:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -2)
+            a.h:SetPoint("TOPLEFT", prevInCol, "BOTTOMLEFT", 0, -(LABELH + 2))
         end
         a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
-        prev = a.h
+        prevInCol = a.h
     end
     header = activeHeaders[1] and activeHeaders[1].h or HEADERS[1].h
 end
 
--- The bottom-most visible header, so the target/focus cells anchor below it.
+-- The header whose BOTTOM is lowest on screen, so the target/focus cell anchors
+-- below the whole grid (with the group grid, the last block isn't necessarily
+-- the lowest -- columns can have different heights).
 local function LastHeader()
-    return activeHeaders[#activeHeaders] and activeHeaders[#activeHeaders].h or header
+    local lowest, bottom = header, -math.huge
+    for _, a in ipairs(activeHeaders) do
+        local b = a.h:GetBottom()
+        if b and b < bottom then bottom = b; lowest = a.h end
+    end
+    return lowest or header
 end
 
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
@@ -1878,41 +1902,40 @@ local function UpdaterTick(self, elapsed)
     -- Hide any leftover visual buttons beyond the ones we just used.
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
     UpdateTargetCell(dims, safe)
-    -- Keep columns balanced like HealBot (ceil(count/cols) bars per column).
-    -- maxColumns must follow the slider too: the "Колонок" slider changes
-    -- numcols[skin] WITHOUT changing Current_Skin, so ConfigureHeader (which
-    -- sets maxColumns once) does not re-run. Update both attributes here, each
-    -- only when its value actually changes, to avoid re-triggering the layout
-    -- every tick.
-    -- Balance columns like HealBot (ceil(count/cols) per column), but compute
-    -- the count from the ACTUAL group size, not shownCount (which is capped by
-    -- unitsPerColumn and would deadlock the value at the initial size). Each
-    -- header balances its own subgroup count independently.
-    local upcKey = tostring(dims.cols)
+    -- Balance columns like HealBot (ceil(count/cols) per column), but ONLY for
+    -- the flat header: group headers are single-column by design (the group
+    -- blocks themselves form the grid). Compute the count from the ACTUAL group
+    -- size, not shownCount (which is capped by unitsPerColumn and would deadlock
+    -- the value at the initial size).
     for _, a in ipairs(activeHeaders) do
-        local gs = a.count
-        if gs == 0 then
-            -- Flat/pets header with no reliable per-header size yet: use the
-            -- overall group size for the flat header, else skip.
-            gs = (a.entry.kind == "all") and groupSize or 1
-        end
-        local desiredUpc = math.max(1, math.ceil(gs / math.max(1, dims.cols)))
-        if safe and a.h:GetAttribute("unitsPerColumn") ~= desiredUpc then
-            a.h:SetAttribute("unitsPerColumn", desiredUpc)
-            a.h:SetAttribute("hbspRelayout", GetTime())
+        if a.entry.kind == "all" then
+            local gs = (a.count > 0) and a.count or groupSize
+            local desiredUpc = math.max(1, math.ceil(gs / math.max(1, dims.cols)))
+            if safe and a.h:GetAttribute("unitsPerColumn") ~= desiredUpc then
+                a.h:SetAttribute("unitsPerColumn", desiredUpc)
+                a.h:SetAttribute("hbspRelayout", GetTime())
+            end
         end
     end
     -- The layout sliders (columns, row gap, column gap) change numcols/brspace/
     -- bcspace WITHOUT changing Current_Skin, so ConfigureHeader does not re-run.
-    -- Watch a combined key and refresh the layout attributes when any changes.
+    -- In group mode, numcols controls how many group blocks stack per column, so
+    -- a change must RE-GRID the blocks (RebuildHeaders re-anchors them). In flat
+    -- mode, refresh the header's own column attributes.
     local layoutKey = table.concat({ dims.cols, dims.rspace, dims.cspace }, ",")
     if safe and layoutKey ~= lastLayoutKey then
         lastLayoutKey = layoutKey
+        local anyGroup = false
         for _, a in ipairs(activeHeaders) do
-            a.h:SetAttribute("maxColumns", dims.cols)
-            a.h:SetAttribute("yOffset", dims.rspace)
-            a.h:SetAttribute("columnSpacing", dims.cspace)
+            if a.entry.kind == "all" then
+                a.h:SetAttribute("maxColumns", dims.cols)
+                a.h:SetAttribute("yOffset", dims.rspace)
+                a.h:SetAttribute("columnSpacing", dims.cspace)
+            else
+                anyGroup = true
+            end
         end
+        if anyGroup then RebuildHeaders(true) end
     end
     -- The header computed its own height from child1 BEFORE we sized the
     -- children, so on the very first enable it collapsed to height 0 and the
