@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v115-pets-block"
+HealBot_SecurePanel.VERSION = "v117-tail-gaps"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1349,6 +1349,60 @@ function AnchorGrid(tail)
     end
 end
 
+-- Anchor the group headers into the group grid (numcols blocks per column),
+-- then place the target + pet blocks in their OWN dedicated column immediately
+-- to the right of the group grid, stacked top-to-bottom and top-aligned with
+-- column 1. Keeping target/pets out of the group column cycle makes their
+-- position predictable (they no longer land on top of a group's label).
+-- `groups` is the ordered list of group header frames; `tail` is the ordered
+-- list of extra blocks (target, then pets). Out of combat only.
+function AnchorGridWithTail(groups, tail)
+    if not handle then return end
+    local d = SkinDims()
+    local groupsPerCol = math.max(1, d.cols)
+    local LABELH = 14
+    local colTop = {}
+    local colPrev = {}
+    local groupCols = 0
+    for k, f in ipairs(groups) do
+        if f then
+            local col = math.ceil(k / groupsPerCol)
+            local row = ((k - 1) % groupsPerCol) + 1
+            f:ClearAllPoints()
+            if col == 1 and row == 1 then
+                f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+            elseif row == 1 then
+                f:SetPoint("TOPLEFT", colTop[col - 1], "TOPLEFT", (d.w + d.cspace), 0)
+            else
+                f:SetPoint("TOPLEFT", colPrev[col], "BOTTOMLEFT", 0, -(LABELH + 2))
+            end
+            colTop[col] = colTop[col] or f
+            colPrev[col] = f
+            if col > groupCols then groupCols = col end
+        end
+    end
+    -- Tail column: to the right of the last group column, stacked top-down.
+    -- `tail` is a list of {f=frame, gap=space to leave ABOVE it}. A block with a
+    -- label above it needs LABELH of gap; a plain bar (e.g. a pet with no label)
+    -- only needs the row spacing -- otherwise pets get big empty gaps and the
+    -- target overlaps the first pet.
+    if #tail > 0 and colTop[1] then
+        local prevTail = nil
+        for _, item in ipairs(tail) do
+            local f = item.f
+            if f then
+                f:ClearAllPoints()
+                if not prevTail then
+                    f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", groupCols * (d.w + d.cspace), 0)
+                else
+                    f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
+                end
+                prevTail = f
+            end
+        end
+    end
+end
+
 -- Anchor `frame` into the grid slot immediately AFTER the active group blocks
 -- (so the target/focus cell appears as its own labelled block in the flow, like
 -- the classic panel's "Моя цель"). Uses the same column math as
@@ -1356,10 +1410,9 @@ end
 -- anchor point (the frame's TOPLEFT) so the caller can place a label above it.
 function AnchorAfterGrid(frame)
     if not handle then return end
-    local tail = {}
-    for _, a in ipairs(activeHeaders) do tail[#tail + 1] = a.h end
-    tail[#tail + 1] = frame
-    AnchorGrid(tail)
+    local groups, tail = {}, { frame }
+    for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
+    AnchorGridWithTail(groups, tail)
 end
 
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
@@ -1968,11 +2021,17 @@ end
 -- Anchor the full grid: group headers, then the target cell (if shown), then the
 -- pet block (if any). Runs out of combat only.
 local function AnchorFullGrid(showTarget, petCount)
-    local tail = {}
-    for _, a in ipairs(activeHeaders) do tail[#tail + 1] = a.h end
-    if showTarget then tail[#tail + 1] = targetBtn end
-    for i = 1, petCount do tail[#tail + 1] = petBtns[i] end
-    AnchorGrid(tail)
+    local d = SkinDims()
+    local LABELH = 14
+    local groups, tail = {}, {}
+    for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
+    if showTarget then tail[#tail + 1] = { f = targetBtn } end
+    for i = 1, petCount do
+        -- First pet needs room for the "Питомцы" label above it; the rest just
+        -- stack with the normal row spacing.
+        tail[#tail + 1] = { f = petBtns[i], gap = (i == 1) and (LABELH + 2) or (d.rspace + 2) }
+    end
+    AnchorGridWithTail(groups, tail)
     -- Labels follow their blocks.
     for _, a in ipairs(activeHeaders) do
         a.label:ClearAllPoints()
@@ -1983,9 +2042,8 @@ local function AnchorFullGrid(showTarget, petCount)
         targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
     end
     if petCount > 0 and petsLabel then
-        local firstPet = tail[#tail - petCount + 1]
         petsLabel:ClearAllPoints()
-        petsLabel:SetPoint("BOTTOMLEFT", firstPet, "TOPLEFT", 0, 1)
+        petsLabel:SetPoint("BOTTOMLEFT", petBtns[1], "TOPLEFT", 0, 1)
     end
 end
 
