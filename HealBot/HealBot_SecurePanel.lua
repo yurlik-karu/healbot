@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v128-swap-disabled"
+HealBot_SecurePanel.VERSION = "v129-target-last"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2152,11 +2152,18 @@ local function AnchorFullGrid(showTarget, petCount)
     if not possessSwap then
         for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
     end
-    if showTarget then tail[#tail + 1] = { f = targetBtn } end
+    -- Pets first, then the target cell LAST. Keeping the target at the bottom
+    -- means its position doesn't shift when the pet count changes mid-fight
+    -- (the pets block grows/shrinks above it, but the target stays put relative
+    -- to the group grid's top). The first tail block needs room for its label.
     for i = 1, petCount do
         -- First pet needs room for the "Питомцы" label above it; the rest just
         -- stack with the normal row spacing.
         tail[#tail + 1] = { f = petBtns[i], gap = (i == 1) and (LABELH + 2) or (d.rspace + 2) }
+    end
+    if showTarget then
+        -- Target always last, with a label gap above it (its own "Моя цель").
+        tail[#tail + 1] = { f = targetBtn, gap = LABELH + 2 }
     end
     AnchorGridWithTail(groups, tail)
     -- Labels follow their blocks.
@@ -2166,10 +2173,6 @@ local function AnchorFullGrid(showTarget, petCount)
             a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
         end
     end
-    if showTarget and targetLabel then
-        targetLabel:ClearAllPoints()
-        targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
-    end
     if petCount > 0 and petsLabel then
         if possessSwap then
             petsLabel:Hide()
@@ -2178,6 +2181,10 @@ local function AnchorFullGrid(showTarget, petCount)
             petsLabel:ClearAllPoints()
             petsLabel:SetPoint("BOTTOMLEFT", petBtns[1], "TOPLEFT", 0, 1)
         end
+    end
+    if showTarget and targetLabel then
+        targetLabel:ClearAllPoints()
+        targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
     end
 end
 
