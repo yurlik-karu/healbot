@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v120-empty-group-label"
+HealBot_SecurePanel.VERSION = "v121-rebirth-res"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -304,7 +304,7 @@ end
 local ownRes = {}
 local ownMassResExpiry = 0
 local lastResCast = "none"
-local RES_SPELL_IDS = { [2006] = true, [50769] = true, [7328] = true, [2008] = true }
+local RES_SPELL_IDS = { [2006] = true, [50769] = true, [7328] = true, [2008] = true, [20484] = true }
 local MASS_RES_SPELL_ID = 21204  -- Mass Resurrection (priest)
 
 local function HBSD_BeingRessd(unit)
@@ -2568,7 +2568,9 @@ resLog:SetScript("OnEvent", function(self, event, hideCaster, subevent,
     if not spellID then return end
     -- Diagnostic: remember the last res-ish cast we saw so /hbsecdbg can show
     -- the observed spellID and whether it came from another player.
-    if RES_SPELL_IDS[spellID] or spellID == MASS_RES_SPELL_ID or (spellName and spellName:lower():find("resur")) then
+    if RES_SPELL_IDS[spellID] or spellID == MASS_RES_SPELL_ID
+        or (spellName and (spellName:lower():find("resur") or spellName:lower():find("rebirth")
+            or spellName:lower():find("revive"))) then
         lastResCast = string.format("id=%s name=%s src=%s dest=%s mass=%s",
             tostring(spellID), tostring(spellName), tostring(srcName), tostring(destName),
             tostring(spellID == MASS_RES_SPELL_ID))
