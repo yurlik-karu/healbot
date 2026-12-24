@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v121-rebirth-res"
+HealBot_SecurePanel.VERSION = "v122-pet-dedup"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2038,16 +2038,47 @@ local function CollectPetUnits()
     if not (cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1) then
         return out
     end
-    if UnitExists and UnitExists("pet") then out[#out + 1] = "pet" end
+    -- Build the set of group members already shown as bars, by GUID and by
+    -- name. During a possession mini-game the "pet" tokens resolve to each
+    -- member's possessed NPC, which shares the member's name -- without this
+    -- the pets column would just duplicate the group list. Skipping any pet
+    -- that matches a group member removes the duplicate.
+    local seenGUID, seenName = {}, {}
+    local function addMember(u)
+        if not (u and UnitExists and UnitExists(u)) then return end
+        if HealBot_UnitGUID then
+            local g = HealBot_UnitGUID(u)
+            if g then seenGUID[g] = true end
+        end
+        local n = UnitName and UnitName(u)
+        if n then seenName[n] = true end
+    end
+    addMember("player")
     local np = GetNumPartyMembers and GetNumPartyMembers() or 0
+    for i = 1, np do addMember("party" .. i) end
+    local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
+    for i = 1, nr do addMember("raid" .. i) end
+
+    local function isDup(u)
+        if HealBot_UnitGUID then
+            local g = HealBot_UnitGUID(u)
+            if g and seenGUID[g] then return true end
+        end
+        local n = UnitName and UnitName(u)
+        if n and seenName[n] then return true end
+        return false
+    end
+
+    if UnitExists and UnitExists("pet") and not isDup("pet") then
+        out[#out + 1] = "pet"
+    end
     for i = 1, np do
         local u = "partypet" .. i
-        if UnitExists(u) then out[#out + 1] = u end
+        if UnitExists(u) and not isDup(u) then out[#out + 1] = u end
     end
-    local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
     for i = 1, nr do
         local u = "raidpet" .. i
-        if UnitExists(u) then out[#out + 1] = u end
+        if UnitExists(u) and not isDup(u) then out[#out + 1] = u end
     end
     return out
 end
