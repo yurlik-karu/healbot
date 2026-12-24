@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v118-res-fix"
+HealBot_SecurePanel.VERSION = "v119-name-trunc"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -588,6 +588,33 @@ local function RenderDispellables(vb)
     return shown
 end
 
+-- Fit `text` into `maxw` pixels on the given FontString, appending an ellipsis
+-- when truncated. 3.3.5 FontStrings have no built-in ellipsis and GetStringWidth
+-- only measures the FontString's OWN current text, so we set the text, measure,
+-- and trim in place. UTF-8 aware so Cyrillic names don't get cut mid-character.
+local function HBSD_FitName(fs, text, maxw)
+    fs:SetText(text)
+    if not text or text == "" then return end
+    if maxw <= 0 then return end
+    if fs:GetStringWidth() <= maxw then return end
+    local ell = "..."
+    local cut = #text
+    while cut > 1 do
+        cut = cut - 1
+        local b = text:byte(cut)
+        if b and b >= 0x80 and b < 0xC0 then
+            while cut > 1 do
+                cut = cut - 1
+                local bb = text:byte(cut)
+                if (bb and bb < 0x80) or (bb and bb >= 0xC0) then break end
+            end
+        end
+        fs:SetText(text:sub(1, cut) .. ell)
+        if fs:GetStringWidth() <= maxw then return end
+    end
+    fs:SetText(ell)
+end
+
 -- Position a visual button exactly over its secure button and refresh its look.
 -- Anchoring a tainted frame to a secure frame with SetPoint only READS the
 -- secure frame's geometry; it does not modify or taint it. This is simpler and
@@ -615,6 +642,7 @@ local function SyncVisual(vb, secureBtn)
     if unit == "player" and HBSD_IsPossessing() and realPlayerName then
         name = realPlayerName
     end
+    vb._rawName = name
     vb.nm:SetText(name)
 
     -- Enemy flag (e.g. a mind-controlled raid member). Drives a pulsing red
@@ -639,6 +667,7 @@ local function SyncVisual(vb, secureBtn)
         and Healbot_Config_Skins.ShowClassOnBar[Healbot_Config_Skins.Current_Skin] == 1
         and Healbot_Config_Skins.ShowClassType[Healbot_Config_Skins.Current_Skin] == 1
     local _, cls = UnitClass(unit)
+    local nmLeft = 4
     if showClass and cls then
         local coord = ClassIconCoord[cls] or ClassIconCoord.DEFAULT
         local col, row = coord[1], coord[2]
@@ -654,11 +683,13 @@ local function SyncVisual(vb, secureBtn)
         vb.ci:ClearAllPoints()
         vb.ci:SetPoint("TOPLEFT", vb, "TOPLEFT", 2, -2)
         vb.nm:ClearAllPoints()
-        vb.nm:SetPoint("TOPLEFT", vb, "TOPLEFT", iconSize + 4, -2)
+        nmLeft = iconSize + 4
+        vb.nm:SetPoint("TOPLEFT", vb, "TOPLEFT", nmLeft, -2)
     else
         vb.ci:Hide()
         vb.nm:ClearAllPoints()
-        vb.nm:SetPoint("TOPLEFT", vb, "TOPLEFT", 4, -2)
+        nmLeft = 4
+        vb.nm:SetPoint("TOPLEFT", vb, "TOPLEFT", nmLeft, -2)
     end
 
     -- Offline: greyed, health text replaced with the disconnect marker.
@@ -666,6 +697,7 @@ local function SyncVisual(vb, secureBtn)
         vb.nm:SetTextColor(0.5, 0.5, 0.5)
         vb.pc:SetTextColor(0.5, 0.5, 0.5)
         vb.pc:SetText(HEALBOT_DISCONNECTED_TEXT or "<DC>")
+        HBSD_FitName(vb.nm, vb._rawName, vb:GetWidth() - nmLeft - 4 - vb.pc:GetStringWidth() - 4)
         vb.hb:SetMinMaxValues(0, 1)
         vb.hb:SetValue(1)
         vb.hb:SetStatusBarColor(0.3, 0.3, 0.3, 0.6)
@@ -730,6 +762,7 @@ local function SyncVisual(vb, secureBtn)
     end
     vb.pc:SetTextColor(1, 1, 1)
     vb.pc:SetText(HBSD_FormatHealth(hp, maxhp))
+    HBSD_FitName(vb.nm, vb._rawName, vb:GetWidth() - nmLeft - 4 - vb.pc:GetStringWidth() - 4)
     vb.hb:SetMinMaxValues(0, maxhp)
     vb.hb:SetValue(hp)
     local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[cls]
