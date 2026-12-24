@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v123-possess-probe"
+HealBot_SecurePanel.VERSION = "v124-possess-swap"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -56,6 +56,7 @@ local lastUpc = nil
 local lastLayoutKey = nil
 local lastGroupSig = nil
 local lastGridSig = nil
+local possessSwap = false   -- true while possessing: group headers hidden, pets are the main grid
 
 -- Possession/vehicle mini-games (Sirus): the player controls an NPC, so the
 -- "player" unit IS the NPC (its name/HP). We cache the real player's name while
@@ -1473,18 +1474,42 @@ function AnchorGridWithTail(groups, tail)
     -- label above it needs LABELH of gap; a plain bar (e.g. a pet with no label)
     -- only needs the row spacing -- otherwise pets get big empty gaps and the
     -- target overlaps the first pet.
-    if #tail > 0 and colTop[1] then
-        local prevTail = nil
-        for _, item in ipairs(tail) do
-            local f = item.f
-            if f then
-                f:ClearAllPoints()
-                if not prevTail then
-                    f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", groupCols * (d.w + d.cspace), 0)
-                else
-                    f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
+    -- When there are NO group blocks (possession mini-game: the group header is
+    -- hidden and the NPC/pet buttons ARE the main grid), the tail becomes the
+    -- primary column laid out below the handle with `groupsPerCol` per column.
+    if #tail > 0 then
+        if not colTop[1] then
+            local tTop, tPrev = {}, {}
+            for k, item in ipairs(tail) do
+                local f = item.f
+                if f then
+                    local col = math.ceil(k / groupsPerCol)
+                    local row = ((k - 1) % groupsPerCol) + 1
+                    f:ClearAllPoints()
+                    if col == 1 and row == 1 then
+                        f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+                    elseif row == 1 then
+                        f:SetPoint("TOPLEFT", tTop[col - 1], "TOPLEFT", (d.w + d.cspace), 0)
+                    else
+                        f:SetPoint("TOPLEFT", tPrev[col], "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
+                    end
+                    tTop[col] = tTop[col] or f
+                    tPrev[col] = f
                 end
-                prevTail = f
+            end
+        else
+            local prevTail = nil
+            for _, item in ipairs(tail) do
+                local f = item.f
+                if f then
+                    f:ClearAllPoints()
+                    if not prevTail then
+                        f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", groupCols * (d.w + d.cspace), 0)
+                    else
+                        f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
+                    end
+                    prevTail = f
+                end
             end
         end
     end
@@ -2034,20 +2059,32 @@ end
 local function CollectPetUnits()
     local out = {}
     -- Respect the skin's "Питомцев" (PetHeals) option, like the classic panel.
+    -- EXCEPT during a possession mini-game, where these tokens are the only
+    -- controllable units, so always collect them regardless of the option.
     local cfg = Healbot_Config_Skins
-    if not (cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1) then
+    local petHeals = cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1
+    if not (petHeals or HBSD_IsPossessing()) then
         return out
     end
-    if UnitExists and UnitExists("pet") then out[#out + 1] = "pet" end
-    local np = GetNumPartyMembers and GetNumPartyMembers() or 0
-    for i = 1, np do
-        local u = "partypet" .. i
-        if UnitExists(u) then out[#out + 1] = u end
+    -- Dedup by GUID: during a possession mini-game BOTH partypetN and raidpetN
+    -- resolve to the same NPC, so without this each NPC appears twice.
+    local seen = {}
+    local function add(u)
+        if not (UnitExists and UnitExists(u)) then return end
+        local key
+        if HealBot_UnitGUID then key = HealBot_UnitGUID(u) end
+        key = key or (UnitName and UnitName(u)) or u
+        if seen[key] then return end
+        seen[key] = true
+        out[#out + 1] = u
     end
+    add("pet")
     local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
-    for i = 1, nr do
-        local u = "raidpet" .. i
-        if UnitExists(u) then out[#out + 1] = u end
+    local np = GetNumPartyMembers and GetNumPartyMembers() or 0
+    if nr > 0 then
+        for i = 1, nr do add("raidpet" .. i) end
+    else
+        for i = 1, np do add("partypet" .. i) end
     end
     return out
 end
@@ -2107,11 +2144,16 @@ end
 
 -- Anchor the full grid: group headers, then the target cell (if shown), then the
 -- pet block (if any). Runs out of combat only.
+-- During a possession mini-game (possessSwap) the group headers are hidden and
+-- the NPC/pet buttons ARE the main grid, so no group blocks are passed and the
+-- tail lays out below the handle.
 local function AnchorFullGrid(showTarget, petCount)
     local d = SkinDims()
     local LABELH = 14
     local groups, tail = {}, {}
-    for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
+    if not possessSwap then
+        for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
+    end
     if showTarget then tail[#tail + 1] = { f = targetBtn } end
     for i = 1, petCount do
         -- First pet needs room for the "Питомцы" label above it; the rest just
@@ -2120,9 +2162,11 @@ local function AnchorFullGrid(showTarget, petCount)
     end
     AnchorGridWithTail(groups, tail)
     -- Labels follow their blocks.
-    for _, a in ipairs(activeHeaders) do
-        a.label:ClearAllPoints()
-        a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+    if not possessSwap then
+        for _, a in ipairs(activeHeaders) do
+            a.label:ClearAllPoints()
+            a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
+        end
     end
     if showTarget and targetLabel then
         targetLabel:ClearAllPoints()
@@ -2135,7 +2179,10 @@ local function AnchorFullGrid(showTarget, petCount)
 end
 
 local function UpdaterTick(self, elapsed)
-    if not enabled or not header or not header:IsVisible() then return end
+    if not enabled or not header then return end
+    -- The updater keeps running even while possessing (group headers hidden):
+    -- gate on the visual layer being shown rather than header visibility.
+    if not visual:IsVisible() then return end
     self.t = self.t + elapsed
     if self.t < 0.1 then return end
     self.t = 0
@@ -2155,6 +2202,23 @@ local function UpdaterTick(self, elapsed)
         if pn and pn ~= "" then realPlayerName = pn end
     end
     local needRelayout = false
+    -- Possession mini-game swap: while possessing an NPC, the raidN/partyN
+    -- tokens are the PLAYERS (no target, no real HP) and the raidpetN/partypetN
+    -- tokens are the controllable NPCs. So hide the group headers and let the
+    -- pet buttons BECOME the main grid (anchored below the handle). Reverses
+    -- automatically when possession ends. Header Show/Hide is combat-protected,
+    -- so the swap only commits out of combat; mid-combat it stays as-is.
+    local wantSwap = HBSD_IsPossessing() and (Healbot_Config_Skins
+        and Healbot_Config_Skins.PetHeals and Healbot_Config_Skins.PetHeals[Healbot_Config_Skins.Current_Skin] == 1)
+    if safe and wantSwap ~= possessSwap then
+        possessSwap = wantSwap
+        lastGridSig = nil   -- force a re-anchor with the new layout
+        if possessSwap then
+            for _, a in ipairs(activeHeaders) do a.h:Hide(); if a.label then a.label:Hide() end end
+        else
+            for _, a in ipairs(activeHeaders) do a.h:Show() end
+        end
+    end
     -- Detect a talent-spec switch: HealBot rebuilds binds from CurrentSpec, so
     -- force our buttons to rebind over the next few ticks (after the classic
     -- updater clears the shared attribute cache).
@@ -2168,14 +2232,16 @@ local function UpdaterTick(self, elapsed)
     local curSkin = Healbot_Config_Skins and Healbot_Config_Skins.Current_Skin
     if safe and lastSkin and curSkin and curSkin ~= lastSkin then
         RebuildHeaders(true)
-        for _, a in ipairs(activeHeaders) do a.h:Hide(); a.h:Show() end
+        if not possessSwap then
+            for _, a in ipairs(activeHeaders) do a.h:Hide(); a.h:Show() end
+        end
         lastUpc = nil
     end
     lastSkin = curSkin
     local dims = SkinDims()
     -- Self-heal: if the plate lost its position (handle GetCenter nil), place
     -- the handle from the saved config (the header follows via its anchor).
-    if safe and not header:GetCenter() then
+    if safe and not possessSwap and not header:GetCenter() then
         PositionFromConfig()
     end
     -- Re-apply position when the user changes skin or moves the classic panel
@@ -2213,9 +2279,11 @@ local function UpdaterTick(self, elapsed)
             -- group layout for the new roster (party/raid/LFG/BG/arena).
             lastUpc = nil
             RebuildHeaders(true)
-            for _, a in ipairs(activeHeaders) do
-                a.h:Hide()
-                a.h:Show()
+            if not possessSwap then
+                for _, a in ipairs(activeHeaders) do
+                    a.h:Hide()
+                    a.h:Show()
+                end
             end
         end
     end
@@ -2350,7 +2418,7 @@ guard:SetScript("OnUpdate", function()
         HealBot_Action:Hide()
         classicHideCount = classicHideCount + 1
     end
-    if enabled and header and header:IsVisible() then
+    if enabled and visual and visual:IsVisible() then
         UpdateTooltip()
     end
 end)
