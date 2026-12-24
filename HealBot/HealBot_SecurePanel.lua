@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v127-swap-diag"
+HealBot_SecurePanel.VERSION = "v128-swap-disabled"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2205,14 +2205,14 @@ local function UpdaterTick(self, elapsed)
         if pn and pn ~= "" then realPlayerName = pn end
     end
     local needRelayout = false
-    -- Possession mini-game swap: while possessing an NPC, the raidN/partyN
-    -- tokens are the PLAYERS (no target, no real HP) and the raidpetN/partypetN
-    -- tokens are the controllable NPCs. So hide the group headers and let the
-    -- pet buttons BECOME the main grid (anchored below the handle). Reverses
-    -- automatically when possession ends. Header Show/Hide is combat-protected,
-    -- so the swap only commits out of combat; mid-combat it stays as-is.
-    local wantSwap = HBSD_IsPossessing() and (Healbot_Config_Skins
-        and Healbot_Config_Skins.PetHeals and Healbot_Config_Skins.PetHeals[Healbot_Config_Skins.Current_Skin] == 1)
+    -- Possession mini-game swap: DISABLED. A global swap (hide the whole group
+    -- when the PLAYER is possessing) is wrong whenever only some members
+    -- control an NPC -- it would hide the bars of ordinary players you still
+    -- need to heal/target. A correct swap needs a per-unit "is this member in a
+    -- vehicle" check, which the 3.3.5 API may not expose for raidN/partyN (see
+    -- the /hbsecdbg veh= probe). Until that's confirmed, leave the group header
+    -- visible and just show the NPC tokens in the pets column (GUID-deduped).
+    local wantSwap = false
     if safe and wantSwap ~= possessSwap then
         possessSwap = wantSwap
         lastGridSig = nil   -- force a re-anchor with the new layout
