@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v117-tail-gaps"
+HealBot_SecurePanel.VERSION = "v118-res-fix"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -277,6 +277,20 @@ local function HBSD_ResSpell()
     if not (sp and sp ~= "") then sp = nil end
     hbsdResSpell = sp
     return sp
+end
+
+-- Whether the player can currently reach `unit` with the resurrection spell.
+-- Returns true (in range), false (dead-friendly but too far to res), or nil
+-- (unknown -> treated as in range so we never wrongly flag a res-able bar).
+local function HBSD_InResRange(unit)
+    if unit == "player" then return true end
+    local spell = HBSD_ResSpell()
+    if not (HealBot_UnitInRange and spell) then return nil end
+    local ok, r = pcall(HealBot_UnitInRange, spell, unit)
+    if not ok then return nil end
+    if r == 1 then return true
+    elseif r == 0 then return false end
+    return nil
 end
 
 -- "Being resurrected" detection: reuse HealBot's own authoritative tracker
@@ -704,6 +718,10 @@ local function SyncVisual(vb, secureBtn)
     elseif deadFriendly then
         if UnitIsGhost and UnitIsGhost(unit) == 1 then
             vb.nm:SetTextColor(0.8, 0, 0)
+        elseif HBSD_InResRange(unit) == false then
+            -- Dead and reachable by heal-range check but too far for the
+            -- resurrection spell: orange = "dead but you can't res from here".
+            vb.nm:SetTextColor(1, 0.6, 0)
         else
             vb.nm:SetTextColor(1, 0.2, 0.2)
         end
@@ -1013,6 +1031,8 @@ local function BindClicks(secureBtn, index)
     local unit = SecureButton_GetUnit(secureBtn)
     if secureBtn.hbsp_bound == unit and rebindCountdown <= 0 then return end
     secureBtn.hbsp_bound = unit
+    secureBtn.hbsp_resbound = nil
+    secureBtn.hbsp_saved = nil
     if not unit then return end
 
     -- High id base so HealBot's shared attribute-reset cache (keyed by button.id)
@@ -1050,6 +1070,18 @@ end
 -- revives we re-run the normal bind to restore the user's LMB heal. Called
 -- every updater tick (guarded by `safe`), but it only touches attributes when
 -- the dead/alive state actually changes, so it's cheap in steady state.
+-- Attributes we overwrite on LMB for a resurrection bind. Blizzard's
+-- SecureUnitButton_OnClick (3.3.5) prefers the HELP path (helpbutton1 ->
+-- type-heal1/spell-heal1) over the plain type1/spell1 for friendly units, so
+-- overriding only type1/spell1 leaves the normal heal spell firing. We must
+-- redirect the whole help path to the res spell. The snapshot lets us restore
+-- the user's real bind directly (bypassing HealBot's hbAttribsMinReset cache,
+-- which would otherwise skip the restore and leave the res spell stuck).
+local RES_ATTRS = {
+    "type1", "spell1", "macro1", "item1",
+    "helpbutton1", "type-heal1", "spell-heal1", "macro-heal1", "item-heal1",
+}
+
 local function ApplyResBind(secureBtn)
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit then return end
@@ -1059,14 +1091,36 @@ local function ApplyResBind(secureBtn)
     local res = (dead and not enemy) and HBSD_ResSpell() or nil
     local want = res ~= nil
     if secureBtn.hbsp_resbound == want then return end
-    secureBtn.hbsp_resbound = want
+
     if want then
+        -- Snapshot the user's current LMB attributes once, before overriding,
+        -- so we can restore them verbatim on revive.
+        if not secureBtn.hbsp_saved then
+            local saved = {}
+            for _, a in ipairs(RES_ATTRS) do saved[a] = secureBtn:GetAttribute(a) end
+            secureBtn.hbsp_saved = saved
+        end
         secureBtn:SetAttribute("type1", "spell")
         secureBtn:SetAttribute("spell1", res)
-    elseif HealBot_Action_SetAllButtonAttribs then
-        -- Restore the user's normal LMB binding for a now-alive unit.
-        HealBot_Action_SetAllButtonAttribs(secureBtn, "Enabled")
+        secureBtn:SetAttribute("macro1", nil)
+        secureBtn:SetAttribute("item1", nil)
+        -- Redirect the help path (what the click handler actually uses) to res.
+        secureBtn:SetAttribute("helpbutton1", "heal1")
+        secureBtn:SetAttribute("type-heal1", "spell")
+        secureBtn:SetAttribute("spell-heal1", res)
+        secureBtn:SetAttribute("macro-heal1", nil)
+        secureBtn:SetAttribute("item-heal1", nil)
+    else
+        -- Restore the user's normal LMB binding for a now-alive unit directly.
+        local saved = secureBtn.hbsp_saved
+        if saved then
+            for _, a in ipairs(RES_ATTRS) do secureBtn:SetAttribute(a, saved[a]) end
+            secureBtn.hbsp_saved = nil
+        elseif HealBot_Action_SetAllButtonAttribs then
+            HealBot_Action_SetAllButtonAttribs(secureBtn, "Enabled")
+        end
     end
+    secureBtn.hbsp_resbound = want
 end
 
 -- The header is created by our (tainted) code, which is FINE. In WoW 3.3.5 a
@@ -1936,7 +1990,7 @@ local function UpdateTargetCell(dims, safe)
         targetBtn:SetWidth(dims.w)
         targetBtn:SetHeight(dims.h)
     end
-    if safe then BindClicks(targetBtn, 60) end
+    if safe then BindClicks(targetBtn, 60); ApplyResBind(targetBtn) end
     if targetLabel then targetLabel:Show() end
     SyncVisual(vb, targetBtn)
     return true
