@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v108-party-headers"
+HealBot_SecurePanel.VERSION = "v109-possess-name"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -46,6 +46,16 @@ local lastSkin = nil
 local lastUpc = nil
 local lastLayoutKey = nil
 local lastGroupSig = nil
+
+-- Possession/vehicle mini-games (Sirus): the player controls an NPC, so the
+-- "player" unit IS the NPC (its name/HP). We cache the real player's name while
+-- NOT possessing, so while possessing we can still label the self-bar with the
+-- PLAYER's name (so you know which bar is yours) while the bar shows the NPC's
+-- HP (which is what actually takes damage in the mini-game).
+local realPlayerName = nil
+local function HBSD_IsPossessing()
+    return (UnitHasVehicleUI and UnitHasVehicleUI("player")) and true or false
+end
 
 local ClassIconCoord = {
     WARRIOR = {1,1}, MAGE = {1,2}, ROGUE = {1,3}, DRUID = {1,4},
@@ -575,6 +585,12 @@ local function SyncVisual(vb, secureBtn)
     vb.pc:SetPoint("TOPRIGHT", vb, "TOPRIGHT", -4, -2)
 
     local name = UnitName(unit) or "???"
+    -- While possessing an NPC, "player" reports the NPC's name. Show the real
+    -- player's name instead (cached from before possession) so the bar is still
+    -- identifiable as yours; the bar's HP already reflects the NPC you control.
+    if unit == "player" and HBSD_IsPossessing() and realPlayerName then
+        name = realPlayerName
+    end
     vb.nm:SetText(name)
 
     -- Enemy flag (e.g. a mind-controlled raid member). Drives a pulsing red
@@ -1759,6 +1775,12 @@ local function UpdaterTick(self, elapsed)
     -- below to anchor to our own secure button.)
     if HealBot_Action and HealBot_Action:IsShown() then HealBot_Action:Hide() end
     local safe = (not InCombatLockdown) or (not InCombatLockdown())
+    -- Cache the real player's name whenever we're NOT possessing an NPC, so the
+    -- self-bar can keep showing the player's name during a possession mini-game.
+    if not HBSD_IsPossessing() then
+        local pn = UnitName and UnitName("player")
+        if pn and pn ~= "" then realPlayerName = pn end
+    end
     local needRelayout = false
     -- Detect a talent-spec switch: HealBot rebuilds binds from CurrentSpec, so
     -- force our buttons to rebind over the next few ticks (after the classic
