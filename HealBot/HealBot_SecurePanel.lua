@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v132-live-preview"
+HealBot_SecurePanel.VERSION = "v133-tail-right-edge"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1194,13 +1194,34 @@ function AnchorGridWithTail(groups, tail)
                 end
             end
         else
+            -- Place the tail to the right of the group grid's ACTUAL right edge.
+            -- A flat "all" header lays out up to `numcols` INTERNAL columns, so
+            -- its real width is numcols*(w+cspace) -- NOT one block. Estimating
+            -- the offset as groupCols*(w+cspace) under-shoots for a flat header
+            -- and drops the pets/target on top of the header's own columns.
+            -- Reading a secure frame's geometry (GetRight/GetLeft) is allowed;
+            -- only writes are protected. Fall back to the block estimate if the
+            -- grid hasn't laid out yet (nil geometry).
+            local gridLeft = colTop[1]:GetLeft()
+            local gridRight = nil
+            for col = 1, groupCols do
+                local f = colTop[col]
+                local r = f and f:GetRight()
+                if r and (not gridRight or r > gridRight) then gridRight = r end
+            end
+            local tailX
+            if gridLeft and gridRight then
+                tailX = (gridRight - gridLeft) + d.cspace
+            else
+                tailX = groupCols * (d.w + d.cspace)
+            end
             local prevTail = nil
             for _, item in ipairs(tail) do
                 local f = item.f
                 if f then
                     f:ClearAllPoints()
                     if not prevTail then
-                        f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", groupCols * (d.w + d.cspace), 0)
+                        f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", tailX, 0)
                     else
                         f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
                     end
