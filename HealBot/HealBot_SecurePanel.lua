@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v112-pets-in-group"
+HealBot_SecurePanel.VERSION = "v113-anchor-stack"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1262,12 +1262,26 @@ local function RebuildHeaders(force)
         end
     end
 
-    -- Arrange the group blocks in a grid like the classic panel: each group is
-    -- a single-column block (ConfigureHeader sets maxColumns=1), and `numcols`
-    -- blocks stack top-to-bottom in a column before wrapping to the next column
-    -- to the RIGHT (classic raid-frame behaviour). All columns are top-aligned;
-    -- within a column each block hangs below the previous one. A vertical gap
-    -- equal to the label height keeps each group's label off the bar above it.
+    -- Arrange the group blocks in a grid (see AnchorHeaderStack).
+    AnchorHeaderStack()
+    header = activeHeaders[1] and activeHeaders[1].h or HEADERS[1].h
+end
+
+-- Anchor the active header blocks in a grid like the classic panel: each group
+-- is a single-column block (ConfigureHeader sets maxColumns=1), and `numcols`
+-- blocks stack top-to-bottom in a column before wrapping to the next column to
+-- the RIGHT. All columns are top-aligned; within a column each block hangs below
+-- the previous one. A vertical gap equal to the label height keeps each group's
+-- label off the bar above it. The first block hangs below the handle by the same
+-- gap so its own label clears the handle.
+--
+-- This is the SINGLE source of truth for the header->handle anchor: both
+-- RebuildHeaders and AnchorHeaderToHandle call it, so PositionFromConfig can
+-- never re-anchor header[1] with a stale offset that would make group 1 climb
+-- onto the handle.
+function AnchorHeaderStack()
+    if not handle then return end
+    local d = SkinDims()
     local groupsPerCol = math.max(1, d.cols)
     local LABELH = 14
     local colFirst = nil      -- first block of column 1 (top reference)
@@ -1289,7 +1303,6 @@ local function RebuildHeaders(force)
         a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
         prevInCol = a.h
     end
-    header = activeHeaders[1] and activeHeaders[1].h or HEADERS[1].h
 end
 
 -- The header whose BOTTOM is lowest on screen, so the target/focus cell anchors
@@ -1331,14 +1344,20 @@ local function PositionFromConfig()
     AnchorHeaderToHandle()
 end
 
--- Anchor the secure header to the movable handle ONCE (SetPoint on the header is
--- combat-protected, so we do it a single time and never re-run it during a
--- drag). After this, moving the handle drags the whole plate -- exactly how the
--- default raid frames / classic HealBot move a secure group header in combat.
+-- Anchor the secure header(s) to the movable handle. SetPoint on a secure
+-- header is combat-protected, so we do it only out of combat / once, and never
+-- during a drag. After this, moving the handle drags the whole plate -- exactly
+-- how the default raid frames / classic HealBot move a secure group header in
+-- combat. Delegates to AnchorHeaderStack so the header->handle offset always
+-- matches the current grid (a bar-height change can't desync them).
 function AnchorHeaderToHandle()
     if not (handle and header) then return end
-    header:ClearAllPoints()
-    header:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
+    if #activeHeaders > 0 then
+        AnchorHeaderStack()
+    else
+        header:ClearAllPoints()
+        header:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -2)
+    end
 end
 
 local POOL = 9   -- 8 raid subgroups + 1 pets header (flat mode uses only [1])
