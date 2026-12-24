@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v107-group-headers"
+HealBot_SecurePanel.VERSION = "v108-party-headers"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1115,13 +1115,20 @@ local function ConfigureHeader(h, entry)
         child:SetHeight(dd.h)
     end
     -- Inclusion flags. entry.kind: "all" (flat), "raid" (one subgroup via
-    -- groupFilter), "pet" (all pets).
+    -- groupFilter), "party" (the 5-man party + self), "pet" (all pets).
     if entry.kind == "pet" then
         h:SetAttribute("showRaid", false)
         h:SetAttribute("showParty", false)
         h:SetAttribute("showPlayer", false)
         h:SetAttribute("showSolo", false)
         h:SetAttribute("showPet", true)
+        h:SetAttribute("groupFilter", nil)
+    elseif entry.kind == "party" then
+        h:SetAttribute("showRaid", false)
+        h:SetAttribute("showParty", true)
+        h:SetAttribute("showPlayer", true)
+        h:SetAttribute("showSolo", false)
+        h:SetAttribute("showPet", false)
         h:SetAttribute("groupFilter", nil)
     elseif entry.kind == "raid" then
         h:SetAttribute("showRaid", true)
@@ -1175,7 +1182,12 @@ local function RebuildHeaders(force)
     local sk = cfg and cfg.Current_Skin
     local showHeader = cfg and cfg.ShowHeader and cfg.ShowHeader[sk] == 1
     local inRaid = (GetNumRaidMembers and GetNumRaidMembers() or 0) > 0
-    local mode = (showHeader and inRaid) and "subgroups" or "flat"
+    local inParty = (GetNumPartyMembers and GetNumPartyMembers() or 0) > 0
+    local mode
+    if not showHeader then mode = "flat"
+    elseif inRaid then mode = "subgroups"
+    elseif inParty then mode = "party"
+    else mode = "flat" end
     local present = GroupsPresent()
     local sig = PlanSignature(mode, present)
     if not force and sig == lastPlanSig and #activeHeaders > 0 then return end
@@ -1194,6 +1206,15 @@ local function RebuildHeaders(force)
             end
         end
         plan[#plan + 1] = { kind = "pet", label = HEALBOT_OPTIONS_PETHEALS or "Питомцы", count = 0 }
+    elseif mode == "party" then
+        -- A 5-man party (LFG/dungeon) is one group; the classic panel labels it
+        -- "Группа 1". Pets are folded into the same header (showPlayer covers
+        -- self; hunter pets appear as their own bars in the group).
+        plan[#plan + 1] = {
+            kind = "party",
+            label = (HEALBOT_OPTIONS_GROUPHEALS or "Группа") .. " 1",
+            count = (GetNumPartyMembers and GetNumPartyMembers() or 0) + 1,
+        }
     else
         plan[#plan + 1] = { kind = "all", label = nil, count = 0 }
     end
