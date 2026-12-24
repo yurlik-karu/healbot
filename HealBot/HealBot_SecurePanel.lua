@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v133-tail-right-edge"
+HealBot_SecurePanel.VERSION = "v134-labels-honor-showheader"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1766,7 +1766,10 @@ local function UpdateTargetCell(dims, safe)
         targetBtn:SetHeight(dims.h)
     end
     if safe then BindClicks(targetBtn, 60); ApplyResBind(targetBtn) end
-    if targetLabel then targetLabel:Show() end
+    -- Honor the skin's ShowHeader mode: no labels when headers are off.
+    if targetLabel then
+        if dims.showHeader == 1 then targetLabel:Show() else targetLabel:Hide() end
+    end
     SyncVisual(vb, targetBtn)
     return true
 end
@@ -1854,7 +1857,7 @@ local function UpdatePets(dims, safe)
         end
     end
     if petsLabel then
-        if possessSwap then petsLabel:Hide()
+        if possessSwap or dims.showHeader ~= 1 then petsLabel:Hide()
         elseif n > 0 then petsLabel:Show() else petsLabel:Hide() end
     end
     return n
