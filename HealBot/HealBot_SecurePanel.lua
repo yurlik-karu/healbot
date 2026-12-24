@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v129-target-last"
+HealBot_SecurePanel.VERSION = "v130-combat-queue"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2423,7 +2423,61 @@ function HealBot_SecurePanel_HookActionShow()
 end
 local guard = CreateFrame("Frame")
 local classicHideCount = 0
+-- Deferred enable/disable: secure-frame Show/Hide/SetAttribute are combat-
+-- protected, so when the user toggles (or the login auto-enable fires) while in
+-- combat we can't act immediately. Remember the desired state and apply it the
+-- instant combat ends (PLAYER_REGEN_ENABLED, polled cheaply in the guard below).
+local pendingEnable = nil   -- nil = nothing pending; true = want ON; false = want OFF
+
+local function EnablePanelNow()
+    CreateFrames()
+    if not header then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffff4444[HBSP] header creation failed|r")
+        return
+    end
+    -- Hide the classic panel so its buttons don't intercept mouse input
+    -- (same position = same area = z-order conflict).
+    HealBot_SecurePanel_HookActionShow()
+    if HealBot_Action then HealBot_Action:Hide() end
+    -- Set attributes BEFORE Show. Show() triggers the layout, which creates
+    -- the children using the template already set here.
+    RebuildHeaders(true)
+    -- Force the updater to recompute the dynamic layout attrs (maxColumns /
+    -- unitsPerColumn / spacing) on the next tick; otherwise the cached
+    -- lastUpc/lastLayoutKey from a previous session can leave everything in
+    -- a single column after a re-enable.
+    lastUpc = nil
+    lastLayoutKey = nil
+    for _, a in ipairs(activeHeaders) do a.h:Show() end
+    visual:Show()
+    if handle then handle:Show() end
+    if targetBtn then targetBtn:Show() end
+    enabled = true
+    if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
+    DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
+end
+
+local function DisablePanelNow()
+    for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
+    for i = 1, PETPOOL do petBtns[i]:Hide(); if petBtns[i].hbsp_vb then petBtns[i].hbsp_vb:Hide() end end
+    if petsLabel then petsLabel:Hide() end
+    visual:Hide()
+    if handle then handle:Hide() end
+    if targetBtn then targetBtn:Hide() end
+    if targetLabel then targetLabel:Hide() end
+    if visual and visual.targetVB then visual.targetVB:Hide() end
+    enabled = false   -- clear BEFORE Show so the Show hook allows it
+    if HealBot_Action then HealBot_Action:Show() end
+    if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 0 end
+    DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: OFF|r (classic panel restored)")
+end
+
 guard:SetScript("OnUpdate", function()
+    if pendingEnable ~= nil and not (InCombatLockdown and InCombatLockdown()) then
+        local want = pendingEnable
+        pendingEnable = nil
+        if want then EnablePanelNow() else DisablePanelNow() end
+    end
     if enabled and HealBot_Action and HealBot_Action:IsShown() then
         HealBot_Action:Hide()
         classicHideCount = classicHideCount + 1
@@ -2434,48 +2488,18 @@ guard:SetScript("OnUpdate", function()
 end)
 
 function HealBot_SecurePanel_Toggle()
-    if not enabled then
-        CreateFrames()
-        if not header then
-            DEFAULT_CHAT_FRAME:AddMessage("|cffff4444[HBSP] header creation failed|r")
-            return
-        end
-        -- Hide the classic panel so its buttons don't intercept mouse input
-        -- (same position = same area = z-order conflict).
-        HealBot_SecurePanel_HookActionShow()
-        if HealBot_Action then HealBot_Action:Hide() end
-        -- Set attributes BEFORE Show. Show() triggers the layout, which creates
-        -- the children using the template already set here.
-        RebuildHeaders(true)
-        -- Force the updater to recompute the dynamic layout attrs (maxColumns /
-        -- unitsPerColumn / spacing) on the next tick; otherwise the cached
-        -- lastUpc/lastLayoutKey from a previous session can leave everything in
-        -- a single column after a re-enable.
-        lastUpc = nil
-        lastLayoutKey = nil
-        for _, a in ipairs(activeHeaders) do a.h:Show() end
-        visual:Show()
-        if handle then handle:Show() end
-        if targetBtn then targetBtn:Show() end
-        enabled = true
-        if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
-        DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
-    else
-        for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
-        if not (InCombatLockdown and InCombatLockdown()) then
-            for i = 1, PETPOOL do petBtns[i]:Hide(); if petBtns[i].hbsp_vb then petBtns[i].hbsp_vb:Hide() end end
-        end
-        if petsLabel then petsLabel:Hide() end
-        visual:Hide()
-        if handle then handle:Hide() end
-        if targetBtn then targetBtn:Hide() end
-        if targetLabel then targetLabel:Hide() end
-        if visual and visual.targetVB then visual.targetVB:Hide() end
-        enabled = false   -- clear BEFORE Show so the Show hook allows it
-        if HealBot_Action then HealBot_Action:Show() end
-        if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 0 end
-        DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: OFF|r (classic panel restored)")
+    local inCombat = (InCombatLockdown and InCombatLockdown())
+    local wantOn = not enabled
+    if inCombat then
+        pendingEnable = wantOn
+        if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = wantOn and 1 or 0 end
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cffff8800[HBSP] в бою — SecurePanel включится%s сам, когда бой закончится|r",
+            wantOn and "тся" or "ится"))
+        return
     end
+    pendingEnable = nil
+    if wantOn then EnablePanelNow() else DisablePanelNow() end
 end
 
 function HealBot_SecurePanel_Diag()
