@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v113-anchor-stack"
+HealBot_SecurePanel.VERSION = "v114-target-block"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -32,6 +32,7 @@ local labels = {}         -- tainted label frames, one per header (index-aligned
 local visual = nil        -- tainted container for the visual layer
 local handle = nil        -- movable drag grip (tainted) that repositions header
 local targetBtn = nil     -- standalone secure button bound to unit="target"
+local targetLabel = nil   -- tainted label above the target cell ("Моя цель")
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
@@ -1317,6 +1318,42 @@ local function LastHeader()
     return lowest or header
 end
 
+-- Anchor `frame` into the grid slot immediately AFTER the active group blocks
+-- (so the target/focus cell appears as its own labelled block in the flow, like
+-- the classic panel's "Моя цель"). Uses the same column math as
+-- AnchorHeaderStack so it lands in the correct column/row. Returns the label
+-- anchor point (the frame's TOPLEFT) so the caller can place a label above it.
+function AnchorAfterGrid(frame)
+    if not handle then return end
+    local d = SkinDims()
+    local groupsPerCol = math.max(1, d.cols)
+    local LABELH = 14
+    local k = #activeHeaders + 1
+    local col = math.ceil(k / groupsPerCol)
+    local row = ((k - 1) % groupsPerCol) + 1
+    frame:ClearAllPoints()
+    if col == 1 and row == 1 then
+        frame:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+    elseif row == 1 then
+        -- New column: top-align with the first block and shift right.
+        local first = activeHeaders[1] and activeHeaders[1].h
+        if first then
+            frame:SetPoint("TOPLEFT", first, "TOPLEFT", (col - 1) * (d.w + d.cspace), 0)
+        else
+            frame:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
+        end
+    else
+        -- Below the block that sits one row up in this same column.
+        local aboveIdx = k - 1
+        local above = activeHeaders[aboveIdx] and activeHeaders[aboveIdx].h
+        if above then
+            frame:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -(LABELH + 2))
+        else
+            frame:SetPoint("TOPLEFT", LastHeader(), "BOTTOMLEFT", 0, -(LABELH + 2))
+        end
+    end
+end
+
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
 
 
@@ -1493,6 +1530,18 @@ local function CreateFrames()
     targetBtn:SetWidth(122)
     targetBtn:SetHeight(22)
     targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
+    -- Label above the target cell, shown only when a target cell is visible.
+    targetLabel = CreateFrame("Frame", "HealBot_SecurePanelTargetLabel", UIParent)
+    targetLabel:SetFrameStrata("MEDIUM")
+    targetLabel:SetFrameLevel(25)
+    targetLabel:SetHeight(14)
+    targetLabel:SetWidth(120)
+    targetLabel:Hide()
+    local tls = targetLabel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    tls:SetPoint("BOTTOMLEFT", targetLabel, "BOTTOMLEFT", 0, 0)
+    tls:SetTextColor(0.8, 0.8, 0.8)
+    tls:SetText(HEALBOT_OPTIONS_MYTARGET or "Моя цель")
+    targetLabel.label = tls
     -- Kept shown permanently; the SecureUnitButtonTemplate is transparent, and
     -- an empty (no-target) button is inert. Only the tainted visual layer is
     -- toggled per tick, so target-cell visibility works even in combat.
@@ -1790,21 +1839,25 @@ local function UpdateTargetCell(dims, safe)
     end
     if not hasTarget then
         vb:Hide()
+        if targetLabel then targetLabel:Hide() end
         return
     end
     if safe and (targetBtn:GetWidth() ~= dims.w or targetBtn:GetHeight() ~= dims.h) then
         targetBtn:SetWidth(dims.w)
         targetBtn:SetHeight(dims.h)
     end
-    -- Re-anchor out of combat only; the anchor target (the header) is fixed so
-    -- the anchor stays valid through combat.
+    -- Re-anchor out of combat only; the anchor target (the handle / grid) is
+    -- fixed so the anchor stays valid through combat. The target cell is its own
+    -- labelled block placed in the grid slot right after the group blocks.
     if safe then
-        targetBtn:ClearAllPoints()
-        -- Mana bar now lives inside each button (bottom strip), so the header's
-        -- bottom edge already clears it; only a plain row gap is needed here.
-        targetBtn:SetPoint("TOPLEFT", LastHeader(), "BOTTOMLEFT", 0, -dims.rspace)
+        AnchorAfterGrid(targetBtn)
         BindClicks(targetBtn, 60)
+        if targetLabel then
+            targetLabel:ClearAllPoints()
+            targetLabel:SetPoint("BOTTOMLEFT", targetBtn, "TOPLEFT", 0, 1)
+        end
     end
+    if targetLabel then targetLabel:Show() end
     SyncVisual(vb, targetBtn)
 end
 
@@ -2045,6 +2098,7 @@ function HealBot_SecurePanel_Toggle()
         visual:Hide()
         if handle then handle:Hide() end
         if targetBtn then targetBtn:Hide() end
+        if targetLabel then targetLabel:Hide() end
         if visual and visual.targetVB then visual.targetVB:Hide() end
         enabled = false   -- clear BEFORE Show so the Show hook allows it
         if HealBot_Action then HealBot_Action:Show() end
