@@ -3,6 +3,7 @@
   <Script file="HealBot_Panel.lua" />
   <Script file="HealBot_Tooltip.lua" />
   <Script file="HealBot_Action.lua" />
+  <Script file="HealBot_SecurePanel_Util.lua" />
   <Script file="HealBot_SecurePanel.lua" />
 
   <!-- Combat-safe bar template used by HealBot_SecurePanel (SecureGroupHeader).
