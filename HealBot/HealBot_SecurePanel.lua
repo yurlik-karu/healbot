@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v149-tail-anchor-combat"
+HealBot_SecurePanel.VERSION = "v150-debuff-stacks"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -193,7 +193,13 @@ local function GetVisualDispelIcon(vb, idx)
     cnt:SetDrawLayer("OVERLAY", 4)
     cnt:SetTextColor(1, 1, 1)
     cnt:Hide()
-    ic = { tex = tex, cnt = cnt }
+    -- Stack-count text (bottom-LEFT, yellow), mirroring the HoT row. Kept
+    -- separate from `cnt` (the duration timer, bottom-RIGHT) so both can show.
+    local stk = vb.ovl:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    stk:SetDrawLayer("OVERLAY", 4)
+    stk:SetTextColor(1, 1, 0)
+    stk:Hide()
+    ic = { tex = tex, cnt = cnt, stk = stk }
     vb.dicons[idx] = ic
     return ic
 end
@@ -334,7 +340,7 @@ local function RenderDispellables(vb)
     local unit = vb._unit
     if unit and not HBSD_ShouldShowBarIcons(unit) then
         for i = 1, MAX_DISPEL_ICONS do
-            if vb.dicons and vb.dicons[i] then vb.dicons[i].tex:Hide(); vb.dicons[i].cnt:Hide() end
+            if vb.dicons and vb.dicons[i] then vb.dicons[i].tex:Hide(); vb.dicons[i].cnt:Hide(); vb.dicons[i].stk:Hide() end
         end
         return 0
     end
@@ -397,9 +403,21 @@ local function RenderDispellables(vb)
             else
                 ic.cnt:Hide()
             end
+            -- Stack count in the bottom-LEFT corner (yellow), like the HoT row.
+            local stacks = AuraStacks(unit, item.name)
+            if stacks and stacks > 1 then
+                ic.stk:SetFont(ic.stk:GetFont(), math.max(8, iScale * textScale), "OUTLINE")
+                ic.stk:SetText(stacks)
+                ic.stk:SetTextColor(1, 1, 0, 1)
+                ic.stk:ClearAllPoints()
+                ic.stk:SetPoint("BOTTOMLEFT", ic.tex, "BOTTOMLEFT", 1, 0)
+                ic.stk:Show()
+            else
+                ic.stk:Hide()
+            end
             shown = shown + 1
         else
-            ic.tex:Hide(); ic.cnt:Hide()
+            ic.tex:Hide(); ic.cnt:Hide(); ic.stk:Hide()
         end
     end
     return shown
