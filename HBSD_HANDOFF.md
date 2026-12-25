@@ -219,6 +219,33 @@ on a login directly into combat. Defer all attribute config to out-of-combat.
 WITHOUT this, the classic panel cannot be deleted - on a combat login the new
 panel cannot `Show()`.
 
+**NOT STARTED - do a safe spike first (one header only), do NOT do the full move
+in one shot. Nuances learned from the Sirus client (_Sirus/FrameXML, verified):**
+- Blizzard's own `SecureRaidGroupHeaderTemplate` / `SecureGroupHeaderTemplate` are
+  declared `hidden="true"` (see `_Sirus/Interface/FrameXML/SecureGroupHeaders.xml`).
+  Blizzard does NOT show them from XML - its trusted secure code shows/positions
+  them. So "declare in XML" alone is NOT enough; the frame must also be SHOWN and
+  have its layout attributes present at OnShow.
+- The XML trick works for the classic HealBot because its bars are ORDINARY
+  (non-secure) XML frames with `hidden="false"` - XML visibility is not a protected
+  call. A secure header is different: it needs attributes (`showRaid`, `template`,
+  `groupFilter`, `initialConfigFunction`, `unitsPerColumn`, spacing) present so its
+  `OnShow` -> `SecureGroupHeader_Update` lays out children.
+- Our layout attrs are DYNAMIC (set from Lua, differ for flat vs subgroup mode, and
+  `initialConfigFunction` is a Lua closure). To show from XML in combat you must give
+  the header enough static attrs in the XML `<Attributes>` block to self-layout, then
+  refine out-of-combat. The `template` attr must point at a TRUSTED template
+  (`SecureUnitButtonTemplate`) or a template declared in OUR XML that inherits it -
+  a tainted template taints OnClick and breaks combat casting (this was the whole
+  v13-v16 saga; do not regress it).
+- Risk: this touches the click-cast path that took many sessions to get right. Test
+  ONLY with a FULL re-login (XML is not picked up by /reload). Keep the spike behind
+  the existing `enabled` flag so a failure can't brick the working panel.
+- Suggested spike: declare ONE named secure header in HealBot_Action.xml with
+  `hidden="false"` + minimal attrs (`showRaid=true`, `template="SecureUnitButtonTemplate"`,
+  `namePrefix`), relogin INTO combat, and confirm its children appear and cast. Only
+  then extend to the pool + pet/target buttons.
+
 ### Priority 2 - per-unit possession swap
 `veh=` is confirmed, but blocked by combat-lock (see section 4). Possible path:
 secure hooks / pre-setting `unit` out of combat. Needs a separate design.
