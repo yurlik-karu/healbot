@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v148-split-zones-adaptive"
+HealBot_SecurePanel.VERSION = "v149-tail-anchor-combat"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -39,6 +39,10 @@ local targetLabel = nil   -- tainted label above the target cell ("Моя цел
 -- protected in combat), same lifecycle as the target cell.
 local PETPOOL = 20
 local petBtns = {}        -- pool of standalone pet secure buttons
+local tailAnchor = nil    -- tainted frame the pets/target chain anchors to. Moving a
+                          -- tainted frame is allowed in combat, so re-anchoring it each
+                          -- tick lets the tail track the group grid's right edge even
+                          -- when the grid widens mid-fight (secure SetPoint is blocked).
 local petLabels = {}      -- label frame for the pets block (one, above first pet)
 local petsLabel = nil
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
@@ -1285,6 +1289,43 @@ end
 -- position predictable (they no longer land on top of a group's label).
 -- `groups` is the ordered list of group header frames; `tail` is the ordered
 -- list of extra blocks (target, then pets). Out of combat only.
+-- Position the tainted tail-anchor frame at the group grid's actual right edge,
+-- top-aligned with the first group bar. Reading a secure frame's geometry is
+-- allowed in combat and moving a NON-secure frame is never protected, so this
+-- runs EVERY tick -- letting the pets/target follow the grid even when it widens
+-- mid-fight. The first tail block is anchored to this frame; the rest chain to it.
+function PositionTailAnchor()
+    if not tailAnchor then return end
+    if possessSwap then return end
+    local d = SkinDims()
+    local groups = {}
+    for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
+    if #groups == 0 then return end
+    local gridLeft, gridRight
+    for _, f in ipairs(groups) do
+        local l, r = f:GetLeft(), f:GetRight()
+        if l and (not gridLeft or l < gridLeft) then gridLeft = l end
+        if r and (not gridRight or r > gridRight) then gridRight = r end
+    end
+    local groupsPerCol = math.max(1, d.cols)
+    local groupCols = math.ceil(#groups / groupsPerCol)
+    local tailX
+    if gridLeft and gridRight then
+        tailX = (gridRight - gridLeft) + d.cspace
+    else
+        tailX = groupCols * (d.w + d.cspace)
+        gridLeft = nil
+    end
+    local topY
+    local fh = groups[1]
+    local c1 = fh and fh:GetAttribute("child1")
+    if c1 and c1.GetTop then topY = c1:GetTop() end
+    if not topY then topY = fh and fh:GetTop() end
+    if not (gridLeft and topY) then return end
+    tailAnchor:ClearAllPoints()
+    tailAnchor:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", gridLeft + tailX, topY)
+end
+
 function AnchorGridWithTail(groups, tail)
     if not handle then return end
     local d = SkinDims()
@@ -1372,7 +1413,15 @@ function AnchorGridWithTail(groups, tail)
                 if f then
                     f:ClearAllPoints()
                     if not prevTail then
-                        f:SetPoint("TOPLEFT", topAnchor, "TOPLEFT", tailX, 0)
+                        -- Anchor the FIRST tail block to the tainted tail-anchor
+                        -- frame (moved every tick by PositionTailAnchor) so the
+                        -- whole chain tracks the grid's right edge even in combat.
+                        -- Top-aligned (offset 0) like before; its label sits above.
+                        if tailAnchor then
+                            f:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, 0)
+                        else
+                            f:SetPoint("TOPLEFT", topAnchor, "TOPLEFT", tailX, 0)
+                        end
                     else
                         f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
                     end
@@ -1564,6 +1613,19 @@ local function CreateFrames()
     -- focus button uses). unit="target" is static, set once at creation. It is
     -- anchored below the panel each tick (a separate "Цели" group comes later
     -- once group headers are implemented).
+    -- Tainted positioning frame for the pets/target tail. The FIRST tail block
+    -- anchors to this frame (not directly to the secure group grid), and we move
+    -- it every tick. Moving a NON-secure frame is never combat-protected, so the
+    -- whole tail chain follows the group grid's right edge even when the grid
+    -- widens mid-fight -- which the secure SetPoint in AnchorGridWithTail cannot
+    -- do during combat (the old overlap bug). It is invisible and mouse-disabled.
+    tailAnchor = CreateFrame("Frame", "HealBot_SecurePanelTailAnchor", UIParent)
+    tailAnchor:SetFrameStrata("LOW")
+    tailAnchor:SetFrameLevel(24)
+    tailAnchor:SetWidth(1)
+    tailAnchor:SetHeight(1)
+    tailAnchor:EnableMouse(false)
+    tailAnchor:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
     targetBtn = CreateFrame("Button", "HealBot_SecurePanelTargetBtn", UIParent, "SecureUnitButtonTemplate")
     targetBtn:SetFrameStrata("LOW")
     targetBtn:SetFrameLevel(25)
@@ -2258,6 +2320,10 @@ local function UpdaterTick(self, elapsed)
         lastGridSig = gridSig
         AnchorFullGrid(showTarget, petCount)
     end
+    -- Move the tainted tail-anchor every tick (allowed in combat) so the
+    -- pets/target column tracks the group grid's right edge even when the grid
+    -- widens mid-fight, which the secure SetPoint above cannot do in combat.
+    PositionTailAnchor()
     -- Balance columns like HealBot (ceil(count/cols) per column), but ONLY for
     -- the flat header: group headers are single-column by design (the group
     -- blocks themselves form the grid). Compute the count from the ACTUAL group
