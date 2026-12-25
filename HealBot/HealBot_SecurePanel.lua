@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v134-labels-honor-showheader"
+HealBot_SecurePanel.VERSION = "v135-pet-debuff-icons"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -258,6 +258,8 @@ local DispelableTypes   = HBSD.DispelableTypes
 local ScanDispellables  = HBSD.ScanDispellables
 local ScanStealables    = HBSD.ScanStealables
 local HBSD_LiveAuraTex  = HBSD.LiveAuraTex
+local HBSD_IsPetToken   = HBSD.IsPetToken
+local HBSD_ScanHarmfulAuras = HBSD.ScanHarmfulAuras
 local DispelBarColor    = HBSD.DispelBarColor
 local HBSD_FormatHealth = HBSD.FormatHealth
 
@@ -662,6 +664,19 @@ SyncIcons = function(vb, unit)
         end
         lastIconDbg = string.format("enemy steal=%d", #slist)
         LayoutIcons(vb, slist, unit)
+        return
+    end
+
+    -- Pet / NPC token (our pet, or a raid/party pet token such as the NPC you
+    -- control in a possession mini-game). HealBot's HoT/debuff engine keys off
+    -- real player GUIDs and tracks nothing for these, so its curated list is
+    -- always empty here -- yet the standard frames show their harmful auras
+    -- (the mini-game's custom debuffs). Scan the unit's debuffs directly so our
+    -- bar shows them too.
+    if HBSD_IsPetToken(unit) then
+        local harmful = HBSD_ScanHarmfulAuras(unit)
+        lastIconDbg = string.format("pet harmful=%d", #harmful)
+        LayoutIcons(vb, harmful, unit)
         return
     end
 

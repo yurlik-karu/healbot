@@ -222,6 +222,37 @@ function HBSD.ScanStealables(unit)
     return out
 end
 
+-- True for a unit token that names a PET/NPC (our own pet, or a raid/party
+-- pet token). HealBot's HoT/debuff tracking engine keys off real player GUIDs
+-- and knows nothing about these, so the standard Blizzard frames show harmful
+-- auras on them that our curated HoT row never surfaces (e.g. the custom
+-- event debuffs of a possession mini-game). We scan those units directly.
+function HBSD.IsPetToken(unit)
+    if not unit then return false end
+    return unit == "pet" or unit:find("pet", 1, true) ~= nil
+end
+
+-- Scan a unit's harmful auras DIRECTLY from the client (not HealBot's curated
+-- list) and return { tex, name, sec, count } for each. Used for pet/NPC tokens
+-- where HealBot tracks nothing. Same positional UnitAura layout as
+-- ScanDispellables on this client (1=name,3=texture,4=count,7=expirationTime).
+function HBSD.ScanHarmfulAuras(unit)
+    local out = {}
+    if not (unit and UnitExists(unit) and UnitAura) then return out end
+    local now = GetTime()
+    local i = 1
+    while true do
+        local name, _, tex, count, _, _, expTime = UnitAura(unit, i, "HARMFUL")
+        if not name then break end
+        if tex and tex ~= "" then
+            local sec = expTime and math.floor(expTime - now) or -1
+            out[#out + 1] = { tex = tex, name = name, sec = sec, count = count or 1 }
+        end
+        i = i + 1
+    end
+    return out
+end
+
 -- Resolve an aura's icon texture LIVE from the unit's own buff/debuff list by
 -- name. HealBot's cached HealBot_Icon_Texture is populated lazily and can be
 -- empty/stale for auras cast by OTHER players (their HoTs are tracked but the
