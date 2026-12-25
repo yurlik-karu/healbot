@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v145-pets-align-child1**, HEAD `8bd7a54`, clean working tree.
+> Current state: **v160-strict-range-dim**, HEAD `c67e1cd`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -33,7 +33,7 @@ classic *tainted* frame to a panel based on **Blizzard `SecureGroupHeader` +
 
 | File | Role |
 |---|---|
-| `HealBot/HealBot_SecurePanel.lua` | Whole panel implementation (~2564 lines). VERSION on line 21. |
+| `HealBot/HealBot_SecurePanel.lua` | Whole panel implementation (~2742 lines). VERSION on line 21. |
 | `HealBot/HealBot_SecurePanel_Util.lua` | Self-contained helpers with no access to mutable panel state. Global table `HBSD`. |
 | `HealBot/HealBot_Action.xml` | `<Script>` load order lives here. `HealBot_SecurePanel_Util.lua` loads BEFORE `HealBot_SecurePanel.lua`. Also declares `HealBot_SecureBarTemplate` (inherits `SecureUnitButtonTemplate`). |
 | `HealBot/HealBot_Action.lua` | Reference: `HealBot_Action_SetAllButtonAttribs`, `SetButtonAttrib`, `hbAttribsMinReset`, `SmartCast`. |
@@ -48,7 +48,7 @@ local HBSD_InHealRange = HBSD.InHealRange
 ```
 
 ### What is in `HBSD` (Util)
-`AuraStacks`, `RangeSpell`, `InHealRange`, `ResSpell`, `InResRange`,
+`AuraStacks`, `RangeSpell`, `InHealRange`, `TargetInRange`, `ResSpell`, `InResRange`,
 `PowerColor`, `BuildDispelSpellMap`, `DispelableTypes`, `ScanDispellables`,
 `ScanStealables`, `LiveAuraTex`, `IsPetToken`, `IsVehicleUnit`,
 `ShouldShowBarIcons`, `ScanHarmfulAuras`, `ScanAllAuras`, `DispelBarColor`,
@@ -204,10 +204,64 @@ veh=true players.
 | `bd74d31` | v136 | Direct scan for veh=true players (`IsVehicleUnit`) |
 | `4a13974` | v137 | Scan harmful AND helpful (`ScanAllAuras`) - confirmed in combat |
 | `8bd7a54` | v138-145 | (one commit) possession icons NPC-only; panel strata LOW (under map); pet harmful-only; spec rebind window stays open through combat; target cell dedup vs pets; pets/target align to first group bar (child1) |
+| `4aeda71` | v146 | Adaptive icon fit: pick largest icon size that fits the bar box, up to 2 rows, hide overflow |
+| `f130e9f` | v147 | HoT row reserves the left dispellable zone (skip debuff area) |
+| `28a0d32` | v148 | Split-zones: shared `FitIconGrid`+`DispelZoneWidth`; HoT and debuff rows each adaptive in their own zone; HoT uses full width when no debuffs |
+| `512775d` | v149 | (partial) first tail-anchor attempt (superseded by v154) |
+| `141603c` | v150 | Stack counts on dispellable debuff icons (bottom-left yellow, like HoT) |
+| `7519610` | v151 | Side tooltips (pos 2..5) anchor to the whole PANEL, not the hovered bar |
+| `0b32f56` | v152 | Revert: leave vanilla GameTooltip bar-anchored (only HealBot tip uses panel anchor) |
+| `2520cc4` | v153 | Hide target cell for dead/grey targets (`UnitIsDeadOrGhost`) |
+| `7ded072` | v154 | Per-slot tail anchors (`petAnchors[i]`+`targetAnchor`) so pets/target re-stack in combat |
+| `c9c1beb` | v155 | Dim far units (`-1` from `HealBot_UnitInRange` = out of range); cache aura textures so HoT icons survive player death |
+| `4c66c54` | v156 | Advance tail slots by bar HEIGHT + gap (v154 forgot bar height -> overlap) |
+| `271ceab` | v157 | Anchor tail frames to the first HEADER (rides the panel when dragged; was absolute UIParent) |
+| `89ef8d4` | v158 | Dedup target vs pet cell with `UnitIsUnit` (GUID match missed for pet tokens) |
+| `c451e87` | v159 | (partial) restrict dim to group/pet units (superseded by v160) |
+| `c67e1cd` | v160 | Strict `HBSD.TargetInRange` (`IsSpellInRange` direct): dim only when castable-but-too-far (==0); nil (non-healable NPC) stays bright |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
 > this session - see the deploy gotcha below).
+
+---
+
+### Tail (pets/target) combat anchoring saga (v149 -> v157) - RESOLVED
+The tail (pets column + target cell) sits to the RIGHT of the group grid. Its
+position must track the grid's right edge, but `SetPoint` on the secure tail
+buttons is PROTECTED in combat, and the grid widens mid-fight as members appear.
+Failed attempts:
+- v149: one movable `tailAnchor` for the FIRST block only; the rest chained via
+  `SetPoint` (still blocked in combat) -> re-shown buttons kept stale anchors.
+- v154: give EVERY tail slot its own tainted positioning frame; `PositionTailAnchor`
+  moves every frame each tick (moving a non-secure frame is never protected).
+- v156: the per-tick layout stepped each slot by only the GAP, forgetting the bar
+  HEIGHT -> overlap. Fix: advance by `d.h + gap`.
+- v157 (FINAL): anchor each tail frame to the FIRST HEADER (`fh`) with a
+  per-tick-recomputed `tailX`/`yOff` (reads secure geometry, SetPoint on the
+  non-secure frame). Because they're anchored to the header, the tail RIDES the
+  panel when dragged - absolute UIParent coords (v154-156) did not.
+Key rule: read secure geometry freely; move/anchor NON-secure frames any time;
+never `SetPoint` the secure buttons in combat.
+
+### Tooltip anchoring (v151/v152)
+`HealBot_Config.TooltipPos`: 1=corner, 2=left, 3=right, 4=above, 5=below,
+6=cursor. For 2..5, `AnchorTipPanel` anchors HealBot's tooltip to the whole-panel
+bounding box (`PanelRect` = handle+headers+tail), matching classic. The vanilla
+`GameTooltip` stays bar-anchored (v152) - panel-anchoring both made them overlap.
+
+### Out-of-range dimming (v155 -> v160) - RESOLVED
+`HealBot_UnitInRange` returns 1/0/-1 but COLLAPSES `IsSpellInRange==nil` (spell
+can't target this unit) into "out of range". For a non-healable NPC that's always
+"out of range" -> false dim. Final fix: `HBSD.TargetInRange` uses `IsSpellInRange`
+directly and dims ONLY on 0 (castable but too far); nil -> unknown -> bright.
+Also `-1` (far AND not visible) is treated as out-of-range for group members.
+
+### HoT icons on player death (v155)
+On 3.3.5 a DEAD player stops receiving other units' aura data, so `UnitAura`
+returns nothing and the live texture lookup fails -> timer/stack render but the
+icon blanks. `HBSD.LiveAuraTex` now caches each aura's texture by name while
+readable and reuses it when the live query fails.
 
 ---
 
