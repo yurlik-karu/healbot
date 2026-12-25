@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v155-far-dim-and-death-icons"
+HealBot_SecurePanel.VERSION = "v156-tail-bar-height"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1348,16 +1348,24 @@ function PositionTailAnchor(petCount, showTarget)
     if not topY then topY = fh and fh:GetTop() end
     if not (gridLeft and topY) then return end
     local colX = gridLeft + tailX
+    -- Lay the tail top-down. The first pet's TOP aligns with the first group bar
+    -- (its label sits above, in the gap the group grid already leaves). Each later
+    -- slot's TOP = previous slot's BOTTOM minus its gap -- so we must advance by the
+    -- BAR HEIGHT plus the gap, not just the gap (the old chain SetPoint did this
+    -- implicitly by anchoring to the previous button's BOTTOMLEFT).
     local y = topY
+    local placedAny = false
     for i = 1, PETPOOL do
         local a = petAnchors[i]
         if a then
             if i <= (petCount or 0) then
-                -- First pet leaves room for the "Питомцы" label; the rest use row spacing.
-                local gap = (i == 1) and (LABELH + 2) or (d.rspace + 2)
-                y = y - gap
+                if placedAny then
+                    -- Advance past the previous bar, then leave the row gap.
+                    y = y - d.h - (d.rspace + 2)
+                end
                 a:ClearAllPoints()
                 a:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", colX, y)
+                placedAny = true
             else
                 a:ClearAllPoints()
                 a:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
@@ -1366,7 +1374,13 @@ function PositionTailAnchor(petCount, showTarget)
     end
     if targetAnchor then
         if showTarget then
-            y = y - (LABELH + 2)
+            if placedAny then
+                -- Target below the last pet: past its bar, plus room for its label.
+                y = y - d.h - (LABELH + 2)
+            else
+                -- No pets: the target is the first block, top-aligned with the grid.
+                y = topY
+            end
             targetAnchor:ClearAllPoints()
             targetAnchor:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", colX, y)
         else
