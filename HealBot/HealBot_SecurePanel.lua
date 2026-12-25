@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v159-dim-group-only"
+HealBot_SecurePanel.VERSION = "v160-strict-range-dim"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -222,7 +222,7 @@ local lastIconDbg = "never"
 -- Aliased as same-named locals here so the call sites below stay unchanged.
 local AuraStacks        = HBSD.AuraStacks
 local HBSD_RangeSpell   = HBSD.RangeSpell
-local HBSD_InHealRange  = HBSD.InHealRange
+local HBSD_TargetInRange = HBSD.TargetInRange
 local HBSD_ResSpell     = HBSD.ResSpell
 local HBSD_InResRange   = HBSD.InResRange
 
@@ -533,18 +533,14 @@ local function SyncVisual(vb, secureBtn)
     local hp, maxhp = UnitHealth(unit), UnitHealthMax(unit)
     -- Reachability dimming (mirrors the classic panel's "Прозрачность Вне
     -- досягаемости"): a friendly unit we can't reach with a heal is faded so
-    -- the healable targets stand out. Unknown range is treated as reachable.
-    -- Fading the whole visual frame (backdrop + fill + text + icons) is the
-    -- clearest "can't reach this one" signal.
-    -- Only meaningful for units the heal-range check actually applies to: group
-    -- members and pet tokens. A non-group NPC target (e.g. a raised NPC) can't
-    -- be healed by our group heal spell at ALL, so IsSpellInRange/UnitInRange
-    -- always reports "out of range" and it would be wrongly faded even standing
-    -- right next to us -- so never dim those.
-    local rangeCheckable = (UnitInRaid and UnitInRaid(unit))
-        or (UnitInParty and UnitInParty(unit))
-        or HBSD_IsPetToken(unit)
-    local inRange = rangeCheckable and HBSD_InHealRange(unit) or nil
+    -- the healable targets stand out. Fading the whole visual frame (backdrop +
+    -- fill + text + icons) is the clearest "can't reach this one" signal.
+    -- We use the STRICT heal-range check (HBSD.TargetInRange), which dims only
+    -- when our heal spell is genuinely castable on this unit but too far
+    -- (IsSpellInRange == 0). A unit the spell can't target at all (IsSpellInRange
+    -- == nil, e.g. a non-healable NPC) is treated as unknown -> never dimmed, so
+    -- a friendly NPC standing next to us isn't falsely faded.
+    local inRange = HBSD_TargetInRange(unit)
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local function getc(k, dflt)

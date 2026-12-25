@@ -74,6 +74,25 @@ function HBSD.InHealRange(unit)
     return nil
 end
 
+-- Strict reachability for DIMMING. Unlike InHealRange (which folds in HealBot's
+-- friendly-NPC case and treats "not castable" as reachable), this dims ONLY when
+-- our heal spell is genuinely castable on the unit but too far:
+--   IsSpellInRange == 1 -> true (in range)
+--   IsSpellInRange == 0 -> false (castable but too far -> dim)
+--   IsSpellInRange == nil -> nil (can't target this unit at all -> don't dim)
+-- This is what lets a friendly NPC we can't heal (nil) stay bright while a real
+-- group member out of heal distance (0) fades.
+function HBSD.TargetInRange(unit)
+    if unit == "player" then return true end
+    local spell = HBSD.RangeSpell()
+    if not (spell and IsSpellInRange) then return nil end
+    local ok, r = pcall(IsSpellInRange, spell, unit)
+    if not ok then return nil end
+    if r == 1 then return true
+    elseif r == 0 then return false end
+    return nil
+end
+
 -- The class resurrection spell (priest Resurrection / druid Revive / paladin
 -- Redemption / shaman Ancestral Spirit). Built directly from the localization
 -- constants by class -- HealBot's SmartCast_Res is only populated after its own
