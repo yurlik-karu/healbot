@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v150-debuff-stacks"
+HealBot_SecurePanel.VERSION = "v151-tooltip-panel-anchor"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1786,6 +1786,68 @@ local TIP_FLIPS = {
     { "TOP",      "BOTTOM",     0, -2 },  -- below
 }
 
+-- Bounding box of the WHOLE panel (handle + group headers + tail column). The
+-- classic tooltip anchors pos 2..5 to the entire HealBot_Action frame, not the
+-- hovered bar, so "above/left/right/below HealBot" means the panel edges. Reading
+-- geometry is allowed in combat. Returns left,right,top,bottom or nils.
+local function PanelRect()
+    local l, r, t, b
+    local function add(f)
+        if not (f and f.IsShown and f:IsShown()) then return end
+        local fl, fr, ft, fb = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
+        if not (fl and fr and ft and fb) then return end
+        if not l or fl < l then l = fl end
+        if not r or fr > r then r = fr end
+        if not t or ft > t then t = ft end
+        if not b or fb < b then b = fb end
+    end
+    add(handle)
+    for _, a in ipairs(activeHeaders) do add(a.h) end
+    for i = 1, PETPOOL do add(petBtns[i]) end
+    add(targetBtn)
+    return l, r, t, b
+end
+
+-- Anchor a tooltip frame to the PANEL edges for the side modes (2=left, 3=right,
+-- 4=above, 5=below), matching classic HealBot. Left/right track the cursor
+-- vertically (like classic's cursor-follow offset); above/below center on the
+-- panel. Clamps back on-screen. Returns true if it applied an anchor; false for
+-- pos 1 (corner) / pos 6 (cursor) / when the panel rect isn't available yet, so
+-- the caller falls back to its own logic.
+local function AnchorTipPanel(tip, pos)
+    if not (tip and pos and pos >= 2 and pos <= 5) then return false end
+    local l, r, t, b = PanelRect()
+    if not (l and r and t and b) then return false end
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    local point, x, y
+    if pos == 2 then
+        local _, cy = GetCursorPosition(); local s = UIParent:GetScale()
+        point = "TOPRIGHT"; x = l - 4; y = (cy / s) + 35
+    elseif pos == 3 then
+        local _, cy = GetCursorPosition(); local s = UIParent:GetScale()
+        point = "TOPLEFT"; x = r + 4; y = (cy / s) + 35
+    elseif pos == 4 then
+        point = "BOTTOM"; x = (l + r) / 2; y = t + 2
+    else -- pos == 5
+        point = "TOP"; x = (l + r) / 2; y = b - 2
+    end
+    tip:ClearAllPoints()
+    tip:SetPoint(point, "WorldFrame", "BOTTOMLEFT", x, y)
+    local tl, tr = tip:GetLeft(), tip:GetRight()
+    local tb, tt = tip:GetBottom(), tip:GetTop()
+    local dx, dy = 0, 0
+    if tl and tr then
+        if tl < 0 then dx = -tl elseif tr > sw then dx = sw - tr end
+    end
+    if tb and tt then
+        if tb < 0 then dy = -tb elseif tt > sh then dy = sh - tt end
+    end
+    if dx ~= 0 or dy ~= 0 then
+        tip:SetPoint(point, "WorldFrame", "BOTTOMLEFT", x + dx, y + dy)
+    end
+    return true
+end
+
 local function RepositionTooltip(btn)
     if not (HealBot_Tooltip and btn and btn:GetCenter()) then return end
     -- HealBot_Tooltip is a plain Frame (mouse-enabled by default). If it ever
@@ -1830,8 +1892,10 @@ local function RepositionTooltip(btn)
         return
     end
 
-    -- Side positions (2..5): apply the configured side; if it overflows the
-    -- screen, try the other sides; if none fits, nudge back on-screen.
+    -- Side positions (2..5): anchor to the PANEL edges like classic HealBot
+    -- (the tooltip sits above/left/right/below the whole panel, not the hovered
+    -- bar). Falls through to per-bar logic only if the panel rect is unavailable.
+    if AnchorTipPanel(HealBot_Tooltip, pos) then return end
     local function fits()
         local l, r = HealBot_Tooltip:GetLeft(), HealBot_Tooltip:GetRight()
         local b, t = HealBot_Tooltip:GetBottom(), HealBot_Tooltip:GetTop()
@@ -1952,6 +2016,9 @@ local function UpdateTooltip()
                     if r then GameTooltipTextLeft1:SetTextColor(r, g, b) end
                 end
                 GameTooltip:Show()
+                -- For the side modes (2..5) anchor the vanilla tooltip to the
+                -- PANEL too, so it doesn't sit on the hovered bar like ANCHOR_RIGHT.
+                AnchorTipPanel(GameTooltip, (HealBot_Config and HealBot_Config.TooltipPos) or 1)
             end)
         elseif spGameTipShown then
             GameTooltip:Hide()
