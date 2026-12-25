@@ -232,6 +232,15 @@ function HBSD.IsPetToken(unit)
     return unit == "pet" or unit:find("pet", 1, true) ~= nil
 end
 
+-- True when the unit is a player currently possessing an NPC (vehicle UI).
+-- During a possession mini-game, custom event debuffs are applied to the
+-- PLAYER (raidN/partyN), not to the NPC (raidpetN). HealBot's curated HoT
+-- engine doesn't know about these debuffs, so we must scan them directly.
+function HBSD.IsVehicleUnit(unit)
+    if not (unit and UnitHasVehicleUI) then return false end
+    return UnitHasVehicleUI(unit) and true or false
+end
+
 -- Scan a unit's harmful auras DIRECTLY from the client (not HealBot's curated
 -- list) and return { tex, name, sec, count } for each. Used for pet/NPC tokens
 -- where HealBot tracks nothing. Same positional UnitAura layout as
