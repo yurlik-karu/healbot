@@ -241,6 +241,20 @@ function HBSD.IsVehicleUnit(unit)
     return UnitHasVehicleUI(unit) and true or false
 end
 
+-- Whether a bar's unit should show its HoT/debuff icon row AT ALL right now.
+-- During a possession mini-game the local player controls an NPC, and the
+-- mini-game's auras are applied to the NPC tokens (raidpetN/partypetN), NOT to
+-- the player tokens (raidN/partyN/player). HealBot's HoT/debuff engine keys off
+-- the players' GUIDs and is left with stale/garbage entries for the possessing
+-- members -- which rendered orphan icons, timer-only icons with no texture, and
+-- icons for auras the unit doesn't actually have. So while possessing, keep the
+-- icon rows ONLY on the NPC/pet tokens (the controllable units) and suppress
+-- them on every player bar. Outside a possession this is always true.
+function HBSD.ShouldShowBarIcons(unit)
+    if not (UnitHasVehicleUI and UnitHasVehicleUI("player")) then return true end
+    return HBSD.IsPetToken(unit)
+end
+
 -- Scan a unit's harmful auras DIRECTLY from the client (not HealBot's curated
 -- list) and return { tex, name, sec, count } for each. Used for pet/NPC tokens
 -- where HealBot tracks nothing. Same positional UnitAura layout as

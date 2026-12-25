@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v137-scan-both-auras"
+HealBot_SecurePanel.VERSION = "v145-pets-align-child1"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -260,7 +260,9 @@ local ScanStealables    = HBSD.ScanStealables
 local HBSD_LiveAuraTex  = HBSD.LiveAuraTex
 local HBSD_IsPetToken   = HBSD.IsPetToken
 local HBSD_IsVehicleUnit = HBSD.IsVehicleUnit
+local HBSD_ShouldShowBarIcons = HBSD.ShouldShowBarIcons
 local HBSD_ScanAllAuras = HBSD.ScanAllAuras
+local HBSD_ScanHarmfulAuras = HBSD.ScanHarmfulAuras
 local DispelBarColor    = HBSD.DispelBarColor
 local HBSD_FormatHealth = HBSD.FormatHealth
 
@@ -269,6 +271,15 @@ local HBSD_FormatHealth = HBSD.FormatHealth
 -- list ScanDispellables stashed on the button in SyncVisual.
 local MAX_DISPEL_ICONS = 6
 local function RenderDispellables(vb)
+    -- Same rationale as SyncIcons: during a possession mini-game, only the
+    -- NPC/pet tokens carry real auras, so hide the dispellable row on player bars.
+    local unit = vb._unit
+    if unit and not HBSD_ShouldShowBarIcons(unit) then
+        for i = 1, MAX_DISPEL_ICONS do
+            if vb.dicons and vb.dicons[i] then vb.dicons[i].tex:Hide(); vb.dicons[i].cnt:Hide() end
+        end
+        return 0
+    end
     local list = vb.dispellables or {}
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
@@ -330,6 +341,7 @@ local function SyncVisual(vb, secureBtn)
 
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit or not UnitExists(unit) then vb:Hide(); return end
+    vb._unit = unit
     vb:Show()
     vb:SetAlpha(1)
 
@@ -636,6 +648,15 @@ local function LayoutIcons(vb, list, unit)
 end
 
 SyncIcons = function(vb, unit)
+    -- While possessing an NPC, only the NPC/pet tokens carry the mini-game's
+    -- auras. Suppress the icon row on every player bar so stale/garbage HoT
+    -- entries don't render orphan or timer-only icons on the group grid.
+    if not HBSD_ShouldShowBarIcons(unit) then
+        for i = 1, MAX_ICONS do
+            if vb.icons[i] then vb.icons[i].tex:Hide(); vb.icons[i].cnt:Hide(); vb.icons[i].stk:Hide() end
+        end
+        return
+    end
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local show = cfg and cfg.ShowHoTicons and cfg.ShowHoTicons[sk] == 1
@@ -672,10 +693,12 @@ SyncIcons = function(vb, unit)
     -- engine keys off real player GUIDs and tracks nothing for pet tokens, and
     -- even for veh=true players it doesn't know the mini-game's custom auras
     -- (some are debuffs, some -- like the "care of the kindly heart" buff --
-    -- are HELPFUL). The standard frames show both; scan the unit's auras
-    -- directly (HARMFUL then HELPFUL) so our bar matches.
+    -- are HELPFUL). For a NORMAL pet, only its own harmful auras matter -- its
+    -- helpful buffs are its own and tell you nothing, so scan HARMFUL only.
+    -- During a possession mini-game the NPC's helpful markers ARE meaningful,
+    -- so scan both HARMFUL and HELPFUL there.
     if HBSD_IsPetToken(unit) or HBSD_IsVehicleUnit(unit) then
-        local auras = HBSD_ScanAllAuras(unit)
+        local auras = HBSD_IsPossessing() and HBSD_ScanAllAuras(unit) or HBSD_ScanHarmfulAuras(unit)
         lastIconDbg = string.format("direct auras=%d unit=%s", #auras, unit)
         LayoutIcons(vb, auras, unit)
         return
@@ -1231,13 +1254,22 @@ function AnchorGridWithTail(groups, tail)
             else
                 tailX = groupCols * (d.w + d.cspace)
             end
+            -- Top-align the tail with the first GROUP BAR, not the header FRAME.
+            -- Blizzard draws child1 slightly below the header frame's top edge, so
+            -- anchoring to the header frame made the pets/target sit a few px ABOVE
+            -- the players' first bar. child1 is a secure button; reading its
+            -- geometry is allowed. Fall back to the header frame if unavailable.
+            local topAnchor = colTop[1]
+            local firstHeader = groups[1]
+            local child1 = firstHeader and firstHeader:GetAttribute("child1")
+            if child1 and child1.GetTop and child1:GetTop() then topAnchor = child1 end
             local prevTail = nil
             for _, item in ipairs(tail) do
                 local f = item.f
                 if f then
                     f:ClearAllPoints()
                     if not prevTail then
-                        f:SetPoint("TOPLEFT", colTop[1], "TOPLEFT", tailX, 0)
+                        f:SetPoint("TOPLEFT", topAnchor, "TOPLEFT", tailX, 0)
                     else
                         f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
                     end
@@ -1317,7 +1349,7 @@ local function CreateFrames()
         -- MEDIUM strata (same as the classic HealBot_Action panel) so the panel
         -- behaves like a normal window: other windows can cover it. The secure
         -- buttons stay above the visual layer via frame LEVEL within this strata.
-        h:SetFrameStrata("MEDIUM")
+        h:SetFrameStrata("LOW")
         -- The secure buttons must be ABOVE the visual layer so they reliably become
         -- the mouse focus (single-click cast + tooltip). They are transparent, so
         -- the visuals drawn below still show through.
@@ -1327,7 +1359,7 @@ local function CreateFrames()
         h:Hide()
         -- Tainted label above the header (shown only in subgroup mode).
         local lab = CreateFrame("Frame", name .. "Label", UIParent)
-        lab:SetFrameStrata("MEDIUM")
+        lab:SetFrameStrata("LOW")
         lab:SetFrameLevel(25)
         lab:SetHeight(14)
         lab:SetWidth(120)
@@ -1345,7 +1377,7 @@ local function CreateFrames()
     -- secure buttons. Mouse disabled per-button so clicks pass through.
     -- Visual layer: same TOOLTIP strata as the header (worked in v17).
     visual = CreateFrame("Frame", "HealBot_SecurePanelVisual", UIParent)
-    visual:SetFrameStrata("MEDIUM")
+    visual:SetFrameStrata("LOW")
     visual:SetFrameLevel(21)
     visual:SetAllPoints(UIParent)
     visual:SetBackdrop(nil)
@@ -1378,7 +1410,7 @@ local function CreateFrames()
     -- position (PanelAnchorX/Y) and re-anchors the header, so the move persists
     -- across sessions and also moves the classic panel (shared position).
     handle = CreateFrame("Frame", "HealBot_SecurePanelHandle", UIParent)
-    handle:SetFrameStrata("MEDIUM")
+    handle:SetFrameStrata("LOW")
     handle:SetFrameLevel(30)
     handle:SetWidth(64)
     handle:SetHeight(18)
@@ -1430,7 +1462,7 @@ local function CreateFrames()
     -- anchored below the panel each tick (a separate "Цели" group comes later
     -- once group headers are implemented).
     targetBtn = CreateFrame("Button", "HealBot_SecurePanelTargetBtn", UIParent, "SecureUnitButtonTemplate")
-    targetBtn:SetFrameStrata("MEDIUM")
+    targetBtn:SetFrameStrata("LOW")
     targetBtn:SetFrameLevel(25)
     targetBtn:SetAttribute("unit", "target")
     targetBtn:SetWidth(122)
@@ -1438,7 +1470,7 @@ local function CreateFrames()
     targetBtn:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
     -- Label above the target cell, shown only when a target cell is visible.
     targetLabel = CreateFrame("Frame", "HealBot_SecurePanelTargetLabel", UIParent)
-    targetLabel:SetFrameStrata("MEDIUM")
+    targetLabel:SetFrameStrata("LOW")
     targetLabel:SetFrameLevel(25)
     targetLabel:SetHeight(14)
     targetLabel:SetWidth(120)
@@ -1459,7 +1491,7 @@ local function CreateFrames()
     -- the target cell). A single "Питомцы" label sits above the first pet.
     for i = 1, PETPOOL do
         local pb = CreateFrame("Button", "HealBot_SecurePanelPetBtn" .. i, UIParent, "SecureUnitButtonTemplate")
-        pb:SetFrameStrata("MEDIUM")
+        pb:SetFrameStrata("LOW")
         pb:SetFrameLevel(25)
         pb:SetWidth(122)
         pb:SetHeight(22)
@@ -1468,7 +1500,7 @@ local function CreateFrames()
         petBtns[i] = pb
     end
     petsLabel = CreateFrame("Frame", "HealBot_SecurePanelPetsLabel", UIParent)
-    petsLabel:SetFrameStrata("MEDIUM")
+    petsLabel:SetFrameStrata("LOW")
     petsLabel:SetFrameLevel(25)
     petsLabel:SetHeight(14)
     petsLabel:SetWidth(120)
@@ -1750,6 +1782,11 @@ updater.t = 0
 local tickCount = 0
 local lastUpdErr = nil
 
+-- Cache of the pet tokens currently shown in the grid (set by CollectPetUnits
+-- each tick). Declared here (before UpdateTargetCell) so the target cell can
+-- check whether its unit is already a visible pet bar and hide itself if so.
+local currentPetUnits = {}
+
 -- Keep the standalone target cell in sync. The secure button is kept shown
 -- permanently (Show/Hide/SetWidth/SetHeight/SetPoint are all PROTECTED on a
 -- secure unit button in combat); only the tainted visual layer is shown/hidden
@@ -1770,6 +1807,20 @@ local function UpdateTargetCell(dims, safe)
             hasTarget = false
         elseif UnitInParty and UnitInParty("target") then
             hasTarget = false
+        else
+            -- A pet/NPC that is already shown as a bar in the pets grid: the
+            -- target cell would duplicate it, so hide it (mirrors the raid/party
+            -- dedup above). Compare by GUID so a pet token and the target token
+            -- that resolve to the same unit are recognized as the same.
+            if HealBot_UnitGUID and UnitExists("target") then
+                local tguid = HealBot_UnitGUID("target")
+                if tguid then
+                    for i = 1, #currentPetUnits do
+                        local pg = HealBot_UnitGUID(currentPetUnits[i])
+                        if pg and pg == tguid then hasTarget = false; break end
+                    end
+                end
+            end
         end
     end
     if not hasTarget then
@@ -1792,6 +1843,9 @@ end
 
 -- Collect the pet unit tokens to show: own pet, then party pets, then raid pets.
 -- Only tokens that currently exist are returned. Capped at PETPOOL.
+-- Also caches the returned list in currentPetUnits so UpdateTargetCell can tell
+-- whether the current target is already shown as a pet bar (and hide the
+-- redundant standalone target cell in that case).
 local function CollectPetUnits()
     local out = {}
     -- Respect the skin's "Питомцев" (PetHeals) option, like the classic panel.
@@ -1800,6 +1854,7 @@ local function CollectPetUnits()
     local cfg = Healbot_Config_Skins
     local petHeals = cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1
     if not (petHeals or HBSD_IsPossessing()) then
+        currentPetUnits = out
         return out
     end
     -- Dedup by GUID: during a possession mini-game BOTH partypetN and raidpetN
@@ -1822,6 +1877,7 @@ local function CollectPetUnits()
     else
         for i = 1, np do add("partypet" .. i) end
     end
+    currentPetUnits = out
     return out
 end
 
@@ -2074,15 +2130,27 @@ local function UpdaterTick(self, elapsed)
     end
     -- Hide any leftover visual buttons beyond the ones we just used.
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
-    local showTarget = UpdateTargetCell(dims, safe)
+    -- Update pets BEFORE the target cell: UpdateTargetCell consults the pet
+    -- cache (currentPetUnits) to hide a redundant target that's already a pet bar.
     local petCount = UpdatePets(dims, safe)
+    local showTarget = UpdateTargetCell(dims, safe)
     -- Re-anchor the grid only when its shape changes (group count, target
     -- visibility, pet count, column count, or bar size) -- not every tick.
     -- Width/height are in the signature so dragging the skin's width/height
     -- sliders re-spaces the group BLOCKS live (the block-to-block offset is
     -- derived from the bar width), giving a true preview while the options
     -- window is still open instead of only after it closes.
-    local gridSig = table.concat({ #activeHeaders, showTarget and 1 or 0, petCount, dims.cols, dims.w, dims.h }, "/")
+    -- Include the first group bar's TOP in the signature. On the first layout
+    -- pass the header hasn't laid out yet so child1:GetTop() is nil and the tail
+    -- falls back to the header frame (mis-aligned a few px high). Once the header
+    -- lays out, child1's top becomes available; folding it into the signature
+    -- forces exactly ONE more re-anchor that top-aligns the pets/target with the
+    -- real first bar. Rounded to whole pixels so it fires once, not every tick.
+    local firstChildTop = 0
+    local fh = activeHeaders[1] and activeHeaders[1].h
+    local c1 = fh and fh:GetAttribute("child1")
+    if c1 and c1.GetTop then firstChildTop = math.floor((c1:GetTop() or 0) + 0.5) end
+    local gridSig = table.concat({ #activeHeaders, showTarget and 1 or 0, petCount, dims.cols, dims.w, dims.h, firstChildTop }, "/")
     if safe and gridSig ~= lastGridSig then
         lastGridSig = gridSig
         AnchorFullGrid(showTarget, petCount)
@@ -2132,7 +2200,12 @@ local function UpdaterTick(self, elapsed)
             a.h:SetAttribute("hbspRelayout", GetTime())
         end
     end
-    if rebindCountdown > 0 then rebindCountdown = rebindCountdown - 1 end
+    -- Only tick the rebind countdown while it's actually safe to rebind (out of
+    -- combat). If a spec switch happens during combat, the 5-tick window must
+    -- stay OPEN until combat ends and BindClicks can run; otherwise the window
+    -- closes while still locked down and the buttons never pick up the new spec's
+    -- spells until a /reload.
+    if rebindCountdown > 0 and safe then rebindCountdown = rebindCountdown - 1 end
     -- NOTE: UpdateTooltip is driven every frame by the guard below, not here
     -- (the 0.1s sampling here caught the mouse-focus blip and blanked the tip).
 end
