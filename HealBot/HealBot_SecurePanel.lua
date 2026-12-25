@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v158-target-pet-dedup-unitisunit"
+HealBot_SecurePanel.VERSION = "v159-dim-group-only"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -536,7 +536,15 @@ local function SyncVisual(vb, secureBtn)
     -- the healable targets stand out. Unknown range is treated as reachable.
     -- Fading the whole visual frame (backdrop + fill + text + icons) is the
     -- clearest "can't reach this one" signal.
-    local inRange = HBSD_InHealRange(unit)
+    -- Only meaningful for units the heal-range check actually applies to: group
+    -- members and pet tokens. A non-group NPC target (e.g. a raised NPC) can't
+    -- be healed by our group heal spell at ALL, so IsSpellInRange/UnitInRange
+    -- always reports "out of range" and it would be wrongly faded even standing
+    -- right next to us -- so never dim those.
+    local rangeCheckable = (UnitInRaid and UnitInRaid(unit))
+        or (UnitInParty and UnitInParty(unit))
+        or HBSD_IsPetToken(unit)
+    local inRange = rangeCheckable and HBSD_InHealRange(unit) or nil
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local function getc(k, dflt)
