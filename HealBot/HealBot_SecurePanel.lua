@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v157-tail-anchor-to-header"
+HealBot_SecurePanel.VERSION = "v158-target-pet-dedup-unitisunit"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2082,17 +2082,25 @@ local function UpdateTargetCell(dims, safe)
         else
             -- A pet/NPC that is already shown as a bar in the pets grid: the
             -- target cell would duplicate it, so hide it (mirrors the raid/party
-            -- dedup above). Compare by GUID so a pet token and the target token
-            -- that resolve to the same unit are recognized as the same.
-            if HealBot_UnitGUID and UnitExists("target") then
+            -- dedup above). UnitIsUnit compares two unit tokens to the same
+            -- underlying unit regardless of which token names them (target vs a
+            -- partypetN/raidpetN token), so a targeted party pet doesn't get a
+            -- duplicate cell. Fall back to a GUID match if UnitIsUnit is absent.
+            local dup = false
+            if UnitIsUnit then
+                for i = 1, #currentPetUnits do
+                    if UnitIsUnit("target", currentPetUnits[i]) then dup = true; break end
+                end
+            elseif HealBot_UnitGUID and UnitExists("target") then
                 local tguid = HealBot_UnitGUID("target")
                 if tguid then
                     for i = 1, #currentPetUnits do
                         local pg = HealBot_UnitGUID(currentPetUnits[i])
-                        if pg and pg == tguid then hasTarget = false; break end
+                        if pg and pg == tguid then dup = true; break end
                     end
                 end
             end
+            if dup then hasTarget = false end
         end
     end
     if not hasTarget then
