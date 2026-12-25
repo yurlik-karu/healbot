@@ -1,0 +1,254 @@
+# HealBot SecurePanel - handoff / context for new sessions
+
+> Document for continuing work in other sessions or with another model.
+> Current state: **v145-pets-align-child1**, HEAD `8bd7a54`, clean working tree.
+> User communicates in **Russian**.
+
+---
+
+## 1. Project goal
+
+Migrate the **HealBot** addon panel (WoW 3.3.5, custom **Sirus** client) from the
+classic *tainted* frame to a panel based on **Blizzard `SecureGroupHeader` +
+`SecureUnitButtonTemplate`**, so that **clicks cast spells during combat**
+(class-safe click-casting).
+
+### Key architecture (the only one that survives Secure UI)
+- **Secure layer**: a Blizzard `SecureGroupHeader` creates the secure unit
+  buttons. They are NOT touched by tainted code: no tainted scripts, no tainted
+  children. They carry only `unit` (set by the header) + click attributes
+  (`type1/spell1/...` via `SetAttribute` - allowed, does not taint). OnClick is
+  Blizzard's own `SecureUnitButton_OnClick` from the XML template (trusted) ->
+  a click casts in combat.
+- **Tainted visual layer**: a separate layer of ordinary (tainted) frames drawn
+  OVER the secure buttons: name, health bar, border, icons, mana bar, tooltip.
+  Mouse is disabled on visuals -> clicks/hover fall through to the secure button
+  underneath.
+- The panel runs ALONGSIDE the classic one and is OFF by default.
+  Toggle: `/hbsec`. Diagnostics: `/hbsecdbg`.
+
+---
+
+## 2. Files and load order
+
+| File | Role |
+|---|---|
+| `HealBot/HealBot_SecurePanel.lua` | Whole panel implementation (~2564 lines). VERSION on line 21. |
+| `HealBot/HealBot_SecurePanel_Util.lua` | Self-contained helpers with no access to mutable panel state. Global table `HBSD`. |
+| `HealBot/HealBot_Action.xml` | `<Script>` load order lives here. `HealBot_SecurePanel_Util.lua` loads BEFORE `HealBot_SecurePanel.lua`. Also declares `HealBot_SecureBarTemplate` (inherits `SecureUnitButtonTemplate`). |
+| `HealBot/HealBot_Action.lua` | Reference: `HealBot_Action_SetAllButtonAttribs`, `SetButtonAttrib`, `hbAttribsMinReset`, `SmartCast`. |
+| `HealBot/Locale/HealBot_Localization.ru.lua` | Spell localization constants (`HEALBOT_REVIVE`=50769, `HEALBOT_REBIRTH`=20484, `HEALBOT_RESURRECTION`=2006, etc.). |
+
+### 3.3.5 FILE LIMITATION (critical)
+All TOC/XML `<Script>` files load into ONE global namespace, but `local` is
+FILE-SCOPED only. So shared code is exposed via a global table `HBSD`, then
+re-aliased as same-named locals in the main file so call sites don't change:
+```lua
+local HBSD_InHealRange = HBSD.InHealRange
+```
+
+### What is in `HBSD` (Util)
+`AuraStacks`, `RangeSpell`, `InHealRange`, `ResSpell`, `InResRange`,
+`PowerColor`, `BuildDispelSpellMap`, `DispelableTypes`, `ScanDispellables`,
+`ScanStealables`, `LiveAuraTex`, `IsPetToken`, `IsVehicleUnit`,
+`ShouldShowBarIcons`, `ScanHarmfulAuras`, `ScanAllAuras`, `DispelBarColor`,
+`FormatHealth`, `FitName`.
+
+### What CANNOT be extracted (depends on shared state, stays in main file)
+`HBSD_BeingRessd` (reads `ownRes`/`RES_SPELL_IDS` written by the combat-log
+frame), `RenderDispellables` (calls `GetVisualDispelIcon`), `SyncVisual`,
+`SyncIcons`, all layout/anchor/updater functions.
+
+---
+
+## 3. Working process (established convention)
+
+1. **Edit** in `C:\Git\Healbot\HealBot\...`
+2. **Syntax check**: `node -e "require('luaparse').parse(fs.readFileSync(f,'utf8'),{luaVersion:'5.1'})"`
+3. **Deploy** by copying to the live folder:
+   `C:\Games\World of Warcraft Sirus\Interface\AddOns\HealBot\`
+   (copy the Util file too if it changed).
+4. **Commit** via `.git\HB_COMMIT_MSG.txt` + `git commit -F`, then delete the
+   message file. The message MUST include the trailer:
+   `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
+   WARNING: Cyrillic in the commit message breaks encoding - write commit text
+   in Latin, or write the file as UTF-8 without BOM:
+   `[System.IO.File]::WriteAllText($path,$msg,(New-Object System.Text.UTF8Encoding $false))`
+5. **User tests in game** and sends a screenshot / `/hbsecdbg` log.
+
+### CRITICAL for testing
+A new `.lua` is picked up ONLY by a FULL re-login (return to character select and
+re-enter), NOT `/reload`. Otherwise the user tests the old version. On load the
+chat prints `[HBSP] loaded <VERSION>` - use it to confirm the running version.
+
+### DEPLOY GOTCHA (cost real debugging time)
+The game loads the addon from `C:\Games\World of Warcraft Sirus\Interface\AddOns\HealBot\`,
+which is a SEPARATE copy from the repo `C:\Git\Healbot\HealBot\`. Edits land in the
+repo; if you forget to copy, the game runs STALE code and every symptom looks like a
+real bug. ALWAYS copy the edited file(s) to the live folder before asking the user to
+test, and confirm the live folder's `VERSION` matches. Quick check:
+`Select-String -Path <live>\HealBot_SecurePanel.lua -Pattern 'VERSION ='`.
+
+### User config
+`Current_Skin` "10"/"111", `bwidth` ~110-120, `bheight` ~30, `numcols` 2-3,
+`PetHeals`=1. The user plays a druid (heal spec: Rejuvenation/Regrowth).
+
+---
+
+## 4. Technical findings (non-obvious - preserve!)
+
+### Click-cast and HELP-path (3.3.5)
+`SecureUnitButton_OnClick` for FRIENDLY units uses the HELP-path
+(`helpbutton1` -> `type-heal1`/`spell-heal1`), NOT `type1`/`spell1`. So the
+resurrection bind (`ApplyResBind`) must override the WHOLE help-path.
+Snapshot attrs for restore: `RES_ATTRS` = type1,spell1,macro1,item1,
+helpbutton1,type-heal1,spell-heal1,macro-heal1,item-heal1. Restore DIRECTLY
+(bypassing the `hbAttribsMinReset[button.id..prefix..status..x]` cache, else the
+res spell sticks).
+`RES_SPELL_IDS` = {2006, 50769, 7328, 2008, 20484}; `MASS_RES_SPELL_ID`=21204.
+
+### Combat lockdown (3.3.5)
+`Show`/`Hide`/`SetAttribute`/`SetWidth`/`SetHeight`/`SetPoint` on secure frames
+are PROTECTED in combat. XML-declared frames (`hidden="false"`) appear even when
+relogging into combat because XML visibility is not a protected call; Lua
+`CreateFrame`+`Show()` IS protected. Hence classic/Blizzard frames show in combat
+but our Lua panel cannot. FIX for full replacement = declare secure headers in
+XML with `hidden="false"`, defer all attribute config to out-of-combat.
+
+### Possession mini-game ("Morozhenka: Trial")
+Ground truth from the `/hbsecdbg` possession probe:
+- `raidN`/`partyN` = PLAYERS (real HP, `veh=true` if possessing);
+- `raidpetN`/`partypetN` = controllable NPCs (HP 15000/30000/45000, `veh=false`);
+- `partypetN` and `raidpetN` resolve to the SAME NPC -> GUID-DEDUP required;
+- `UnitHasVehicleUI("raidN")` WORKS per-unit -> reliable possession flag
+  (veh=true);
+- the mini-game's custom debuffs are applied to the PLAYERS (`raidN`, veh=true),
+  NOT the NPC (`raidpetN` -> harmful=0). Some markers are `HELPFUL` (e.g.
+  "care of the kindly heart"), some `HARMFUL`. Standard frames show both -> we
+  scan both (`ScanAllAuras`) for pet tokens and veh=true players.
+- v138: HealBot's HoT engine keys off real player GUIDs and is left with STALE
+  entries for possessing members -> orphan/timer-only/floating icons on the GROUP
+  bars. Fix: `HBSD.ShouldShowBarIcons(unit)` returns false for player bars while
+  `UnitHasVehicleUI("player")` is true; `SyncIcons`/`RenderDispellables` hide the
+  icon rows on player bars during a possession. Icons stay ONLY on the NPC/pet
+  tokens (which scan auras directly). `SyncVisual` stashes `vb._unit` so
+  `RenderDispellables` can call the same gate.
+- v142: a NORMAL pet's own HELPFUL buffs are noise -> pet tokens scan HARMFUL
+  only (`ScanHarmfulAuras`) UNLESS possessing, where the NPC's helpful markers
+  matter -> `ScanAllAuras`. Branch:
+  `HBSD_IsPossessing() and ScanAllAuras(unit) or ScanHarmfulAuras(unit)`.
+
+### Frame strata / world map (v141)
+All panel frames use `SetFrameStrata("LOW")` (was MEDIUM). The world map frame
+inherits MEDIUM from UIParent, so LOW sits UNDER the map -> the map covers the
+panel like the classic HealBot (which is `frameStrata="LOW"` in HealBot.xml).
+Do NOT hide the panel on map-open (tried in v140, user rejected - bars vanish
+entirely; they want them merely UNDER the map). Tooltip stays a separate
+GameTooltip at TOOLTIP strata (above the map).
+
+### Spec-switch rebind during combat (v143)
+On a talent-spec switch, `rebindCountdown=5` opens a window during which
+`BindClicks` re-reads HealBot's rebuilt binds. The countdown MUST only tick while
+`safe` (out of combat): if the switch happens in combat, the window has to stay
+open until combat ends, else it closes while locked-down and the buttons keep the
+OLD spec's spells until /reload. Line: `if rebindCountdown > 0 and safe then ...`.
+
+### Pets/target alignment (v144/v145)
+- v144: `UpdateTargetCell` also hides the standalone target cell when the target
+  GUID matches an already-shown pet token (mirrors the raid/party dedup).
+  `CollectPetUnits` caches the shown list in `currentPetUnits`; the updater calls
+  `UpdatePets` BEFORE `UpdateTargetCell` so the cache is fresh.
+- v144/v145: the tail (pets/target) top-aligns with the FIRST GROUP BAR
+  (`header:GetAttribute("child1")`), not the header FRAME - Blizzard draws child1
+  a few px below the header top, so anchoring to the frame made pets sit too HIGH.
+  v145 folds the rounded `child1:GetTop()` into `gridSig` so the grid re-anchors
+  exactly once after the header lays out (child1 geometry is nil on the first pass).
+
+### Why the in-cell "merge" is impossible in combat
+Group cells are secure children whose `unit` (`raidN`) is set by the secure
+header, and Blizzard casts on that `unit`. To make a click hit the NPC we'd need
+`SetAttribute("unit","raidpetN")` - PROTECTED in combat, and possession starts in
+combat -> it would look like the NPC but still cast on the player. So we did NOT
+do an in-cell merge; instead a separate NPC/pets column (buttons we create and
+bind out of combat -> click honestly casts on the NPC) + direct aura scan on
+veh=true players.
+
+### Icons / auras
+- Icons are drawn by `SyncIcons` -> `LayoutIcons`. HealBot's engine
+  (`HealBot_retHoTdetails` by GUID) knows only its own curated HoT list - the
+  mini-game's custom auras are unknown to it -> for pet/vehicle tokens we scan
+  `UnitAura` directly.
+- `LayoutIcons` computes stack counts itself via `AuraStacks` (direct `UnitAura`).
+- `MAX_ICONS`=15, `MAX_DISPEL_ICONS`=6.
+
+---
+
+## 5. Version history this session (all committed)
+
+| Commit | Ver | What |
+|---|---|---|
+| `f88c094` | v118 | Resurrection-by-click fix (HELP-path) + orange "dead but can't res from here" marker |
+| `014eb8a` | v119 | Name truncation with "..." (UTF-8-aware) |
+| `0078bac` | v120 | Hide empty subgroup label |
+| `75b009d` | v121 | Druid Rebirth (20484) in res highlight |
+| `c774793`->`b4c9e7f` | v122-123 | GUID dedup of pet tokens (reverted wrong name-dedup) + possession probe |
+| `87b8dd4`..`f07f050` | v124-127 | (Experiment) possession swap + diagnostics |
+| `209303d` | v128 | Swap DISABLED (global swap wrong), GUID dedup kept |
+| `55c307c` | v129 | Target cell always last |
+| `84ec355` | v130 | Combat-safe panel-enable queue (`pendingEnable`) |
+| `63c8752` | v131 | REFACTOR: Util file `HBSD` (2748 -> ~2446 lines) |
+| `eda87a3` | v132 | Live-preview on width/height sliders (`dims.w/h` in `gridSig`) |
+| `7c372b4` | v133 | Tail (pets/target) past the grid's real right edge (`GetRight`) |
+| `38d0ac4` | v134 | Pets/Target labels honor `ShowHeader` |
+| `ecaf34e` | v135 | Auras on pet/NPC bars (`IsPetToken`/`ScanHarmfulAuras`) |
+| `bd74d31` | v136 | Direct scan for veh=true players (`IsVehicleUnit`) |
+| `4a13974` | v137 | Scan harmful AND helpful (`ScanAllAuras`) - confirmed in combat |
+| `8bd7a54` | v138-145 | (one commit) possession icons NPC-only; panel strata LOW (under map); pet harmful-only; spec rebind window stays open through combat; target cell dedup vs pets; pets/target align to first group bar (child1) |
+
+> NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
+> together as `8bd7a54` (the live game folder had been running stale code until
+> this session - see the deploy gotcha below).
+
+---
+
+## 6. Remaining work
+
+### Priority 1 - XML-declare the secure headers (BLOCKS deleting the classic panel)
+Declare the secure headers in XML with `hidden="false"` so the panel appears even
+on a login directly into combat. Defer all attribute config to out-of-combat.
+WITHOUT this, the classic panel cannot be deleted - on a combat login the new
+panel cannot `Show()`.
+
+### Priority 2 - per-unit possession swap
+`veh=` is confirmed, but blocked by combat-lock (see section 4). Possible path:
+secure hooks / pre-setting `unit` out of combat. Needs a separate design.
+
+### Backlog / polish
+- Tank/MA exclusive marker split.
+- Wire font size to skin settings (the class icon currently scales from the name
+  font size).
+- Tune aura icon size/position in dense layouts (don't cover the HP text).
+- Remove `/hbsecdbg` and the possession probe once everything is stable.
+
+---
+
+## 7. Function map in `HealBot_SecurePanel.lua` (approx line landmarks)
+
+- `21` VERSION; `28-59` module state (`header`,`headers`,`HEADERS` pool POOL=9,
+  `labels`,`handle`,`targetBtn`,`PETPOOL=20`,`petBtns`,`MAX=40`,`possessSwap`)
+- `67` `HBSD_IsPossessing`
+- `~206-266` `HBSD.*` aliases (after the refactor)
+- `285-307` `ownRes`/`RES_SPELL_IDS`; `HBSD_BeingRessd`
+- `322` `SyncVisual` (dead-name coloring ~715-730; `FitName` calls ~700,765)
+- `635` `SyncIcons`; `~510-634` `LayoutIcons`; `RenderDispellables`
+- `763` `BindClicks`; `ApplyResBind`; `RES_ATTRS`
+- `873` `SkinDims`; `898` `ConfigureHeader`; `999` `RebuildHeaders`
+- `1146` `AnchorGridWithTail` (tail past real right edge - v133)
+- `1722` `UpdateTargetCell`; `1755` `CollectPetUnits` (GUID dedup);
+  `1801` `UpdatePets`; `1847` `AnchorFullGrid` (pets first, target LAST)
+- `~1892` `UpdaterTick` (`gridSig` includes dims.w/h - v132; `wantSwap=false`)
+- `2432` `EnablePanelNow`; `2460` `DisablePanelNow`; `guard` OnUpdate
+  (`pendingEnable`); `HealBot_SecurePanel_Toggle` (combat queue);
+  `HealBot_SecurePanel_Diag` (`/hbsecdbg`, possession probe + `[HBSP swap]`)
+
+> Line numbers are approximate and shift after edits - search by function name.
