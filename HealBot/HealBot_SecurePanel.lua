@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v152-vanilla-tip-revert"
+HealBot_SecurePanel.VERSION = "v153-hide-dead-target"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2045,6 +2045,11 @@ local function UpdateTargetCell(dims, safe)
     local vb = visual.targetVB
     if not vb then vb = MakeVisualButton(visual); visual.targetVB = vb end
     local hasTarget = UnitExists and UnitExists("target")
+    -- Skip a dead/grey target: no point showing a heal cell for someone you
+    -- can't heal (matches the user's request to hide dead targets).
+    if hasTarget and UnitIsDeadOrGhost and UnitIsDeadOrGhost("target") then
+        hasTarget = false
+    end
     -- Skip when the target is yourself or a raid/party member: those units are
     -- already bars in the panel, so a duplicate "target" cell is redundant.
     if hasTarget then
