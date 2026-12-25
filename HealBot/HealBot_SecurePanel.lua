@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v146-adaptive-icon-fit"
+HealBot_SecurePanel.VERSION = "v147-hotskip-dispellables"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -581,7 +581,18 @@ local function LayoutIcons(vb, list, unit)
     local barH = vb:GetHeight() or bheight
     local GAP = 1
     local MARGIN = 2
-    local availW = W - MARGIN
+    -- Reserve the LEFT zone occupied by the dispellable-debuff row (drawn by
+    -- RenderDispellables from the left edge at the CONFIGURED icon size) so the
+    -- HoT row never overlaps it. vb.dispellables is set by SyncVisual before this.
+    local dispellableW = 0
+    local ndisp = #(vb.dispellables or {})
+    if ndisp > MAX_DISPEL_ICONS then ndisp = MAX_DISPEL_ICONS end
+    if ndisp > 0 then
+        local dScale = math.max(6, (bheight * scale) - 2)
+        dispellableW = 1 + ndisp * (dScale + GAP)
+    end
+    local availW = W - MARGIN - dispellableW
+    if availW < MIN_ICON then availW = MIN_ICON end
     local availH = barH - manaH - 2
     if availH < MIN_ICON then availH = MIN_ICON end
 
@@ -637,7 +648,7 @@ local function LayoutIcons(vb, list, unit)
                     -1 - col * (iScale + 1), 1 + manaH + row * (iScale + 1))
             else
                 ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT",
-                    1 + col * (iScale + 1), 1 + manaH + row * (iScale + 1))
+                    1 + dispellableW + col * (iScale + 1), 1 + manaH + row * (iScale + 1))
             end
             ic.tex:Show()
             -- Duration text below the icon, shown only within the configured
