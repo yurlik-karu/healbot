@@ -262,6 +262,32 @@ function HBSD.ScanHarmfulAuras(unit)
     return out
 end
 
+-- Scan BOTH harmful and helpful auras directly. The possession mini-game mixes
+-- the two: some markers are real debuffs (chill, etc.) while others (e.g. the
+-- "care of the kindly heart" care buff) are HELPFUL. The standard frames show
+-- both, so for pet/vehicle tokens we mirror that. Harmful first (more urgent),
+-- then helpful, de-duplicated by name.
+function HBSD.ScanAllAuras(unit)
+    local out, seen = {}, {}
+    if not (unit and UnitExists(unit) and UnitAura) then return out end
+    local now = GetTime()
+    for f = 1, 2 do
+        local fType = (f == 1) and "HARMFUL" or "HELPFUL"
+        local i = 1
+        while true do
+            local name, _, tex, count, _, _, expTime = UnitAura(unit, i, fType)
+            if not name then break end
+            if tex and tex ~= "" and not seen[name] then
+                seen[name] = true
+                local sec = expTime and math.floor(expTime - now) or -1
+                out[#out + 1] = { tex = tex, name = name, sec = sec, count = count or 1 }
+            end
+            i = i + 1
+        end
+    end
+    return out
+end
+
 -- Resolve an aura's icon texture LIVE from the unit's own buff/debuff list by
 -- name. HealBot's cached HealBot_Icon_Texture is populated lazily and can be
 -- empty/stale for auras cast by OTHER players (their HoTs are tracked but the

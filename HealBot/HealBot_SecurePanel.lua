@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v136-vehicle-debuff-scan"
+HealBot_SecurePanel.VERSION = "v137-scan-both-auras"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -260,7 +260,7 @@ local ScanStealables    = HBSD.ScanStealables
 local HBSD_LiveAuraTex  = HBSD.LiveAuraTex
 local HBSD_IsPetToken   = HBSD.IsPetToken
 local HBSD_IsVehicleUnit = HBSD.IsVehicleUnit
-local HBSD_ScanHarmfulAuras = HBSD.ScanHarmfulAuras
+local HBSD_ScanAllAuras = HBSD.ScanAllAuras
 local DispelBarColor    = HBSD.DispelBarColor
 local HBSD_FormatHealth = HBSD.FormatHealth
 
@@ -670,13 +670,14 @@ SyncIcons = function(vb, unit)
 
     -- Pet/NPC token OR a possessing (vehicle) player. HealBot's HoT/debuff
     -- engine keys off real player GUIDs and tracks nothing for pet tokens, and
-    -- even for veh=true players it doesn't know the mini-game's custom debuffs
-    -- (e.g. "Опека добросердечного сна"). The standard Blizzard frames show
-    -- them; scan the unit's HARMFUL auras directly so our bar matches.
+    -- even for veh=true players it doesn't know the mini-game's custom auras
+    -- (some are debuffs, some -- like the "care of the kindly heart" buff --
+    -- are HELPFUL). The standard frames show both; scan the unit's auras
+    -- directly (HARMFUL then HELPFUL) so our bar matches.
     if HBSD_IsPetToken(unit) or HBSD_IsVehicleUnit(unit) then
-        local harmful = HBSD_ScanHarmfulAuras(unit)
-        lastIconDbg = string.format("direct harmful=%d unit=%s", #harmful, unit)
-        LayoutIcons(vb, harmful, unit)
+        local auras = HBSD_ScanAllAuras(unit)
+        lastIconDbg = string.format("direct auras=%d unit=%s", #auras, unit)
+        LayoutIcons(vb, auras, unit)
         return
     end
 
