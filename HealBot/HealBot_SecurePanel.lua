@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v145-pets-align-child1"
+HealBot_SecurePanel.VERSION = "v146-adaptive-icon-fit"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -554,11 +554,11 @@ local function LayoutIcons(vb, list, unit)
     local sk = cfg and cfg.Current_Skin
     local bheight = (cfg.bheight and cfg.bheight[sk]) or 22
     local scale = (cfg.IconScale and cfg.IconScale[sk]) or 0.7
-    local iScale = (bheight * scale) - 2
-    if iScale < 6 then iScale = 6 end
+    local pref = (bheight * scale) - 2
+    if pref < 6 then pref = 6 end
+    local MIN_ICON = 8
     local x2 = cfg.HoTx2Bar and cfg.HoTx2Bar[sk] == 1
     local rtl = not (cfg.HoTposBar and cfg.HoTposBar[sk] == 1)
-    local perRow = x2 and 7 or 14
     local durShow = (cfg.IconTextDurationShow and cfg.IconTextDurationShow[sk]) or 9
     local durWarn = (cfg.IconTextDurationWarn and cfg.IconTextDurationWarn[sk]) or 3
     local textScale = (cfg.IconTextScale and cfg.IconTextScale[sk]) or 0.75
@@ -568,10 +568,62 @@ local function LayoutIcons(vb, list, unit)
     -- vb._manaH is set by SyncVisual (which runs before this) to the shown
     -- mana height, or 0 when the unit has no mana bar.
     local manaH = vb._manaH or 0
+
+    -- ADAPTIVE FIT. The configured per-row count is fixed (14 / 7) and ignores the
+    -- bar's actual width, so on narrow bars the row overflowed past the bar edge.
+    -- Instead, pick the LARGEST icon size (up to the configured one) that keeps the
+    -- whole set inside the bar's usable box (width x height above the mana strip),
+    -- using up to 2 rows when the skin enables double-row. If even the minimum icon
+    -- size can't fit them all, shrink to the minimum and HIDE the overflow.
+    local n = #list
+    if n > MAX_ICONS then n = MAX_ICONS end
+    local W = vb:GetWidth() or (bheight * 5)
+    local barH = vb:GetHeight() or bheight
+    local GAP = 1
+    local MARGIN = 2
+    local availW = W - MARGIN
+    local availH = barH - manaH - 2
+    if availH < MIN_ICON then availH = MIN_ICON end
+
+    local function sizeForCols(per)
+        if per <= 0 then return pref end
+        return math.floor((availW - (per - 1) * GAP) / per)
+    end
+    local function sizeForRows(rows)
+        if rows <= 1 then return availH end
+        return math.floor((availH - (rows - 1) * GAP) / rows)
+    end
+
+    local maxRows = x2 and 2 or 1
+    local bestSize, bestPer = 0, math.max(1, n)
+    for rows = 1, maxRows do
+        local per = math.ceil(n / rows)
+        local s = math.min(pref, sizeForCols(per), sizeForRows(rows))
+        if s >= MIN_ICON and (s > bestSize or (s == bestSize and rows < math.ceil(n / bestPer))) then
+            bestSize, bestPer = s, per
+        end
+    end
+
+    local iScale, perRow
+    if bestSize >= MIN_ICON then
+        iScale, perRow = bestSize, bestPer
+    else
+        -- Even the minimum icon overflows at the allowed row count: use the minimum
+        -- size and fit as many columns as possible; the cap below hides the rest.
+        iScale = MIN_ICON
+        perRow = math.max(1, math.floor((availW + GAP) / (MIN_ICON + GAP)))
+    end
+    -- How many rows actually fit at the chosen size; icons beyond perRow*maxFitRows
+    -- are hidden (prevents vertical overflow past the bar top / name text).
+    local maxFitRows = math.max(1, math.floor((availH + GAP) / (iScale + GAP)))
+    if maxFitRows > 2 then maxFitRows = 2 end
+    local visible = perRow * maxFitRows
+    if visible > MAX_ICONS then visible = MAX_ICONS end
+
     local placed = 0
     for i = 1, MAX_ICONS do
         local ic = GetVisualIcon(vb, i)
-        local item = list[i]
+        local item = (i <= visible) and list[i] or nil
         if item then
             ic.tex:SetTexture(item.tex)
             ic.tex:SetTexCoord(0, 1, 0, 1)
