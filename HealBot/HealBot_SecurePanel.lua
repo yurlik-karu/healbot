@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v156-tail-bar-height"
+HealBot_SecurePanel.VERSION = "v157-tail-anchor-to-header"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1326,6 +1326,12 @@ function PositionTailAnchor(petCount, showTarget)
     local groups = {}
     for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
     if #groups == 0 then return end
+    -- Anchor the tail to the FIRST header (a secure frame). Reading a secure
+    -- frame's geometry is allowed, and SetPoint on a NON-secure frame is never
+    -- protected -- so this runs every tick. Because the tail frames are anchored
+    -- to the header, they ride the panel when it's dragged (the header moves, the
+    -- anchors follow) without depending on absolute screen coordinates.
+    local fh = groups[1]
     local gridLeft, gridRight
     for _, f in ipairs(groups) do
         local l, r = f:GetLeft(), f:GetRight()
@@ -1339,32 +1345,28 @@ function PositionTailAnchor(petCount, showTarget)
         tailX = (gridRight - gridLeft) + d.cspace
     else
         tailX = groupCols * (d.w + d.cspace)
-        gridLeft = nil
     end
-    local topY
-    local fh = groups[1]
+    -- Vertical offset from the header's TOP to the first group bar's TOP. Blizzard
+    -- draws child1 a few px below the header frame's top; align the tail with the
+    -- real first bar, not the header frame.
+    local firstBarDy = 0
     local c1 = fh and fh:GetAttribute("child1")
-    if c1 and c1.GetTop then topY = c1:GetTop() end
-    if not topY then topY = fh and fh:GetTop() end
-    if not (gridLeft and topY) then return end
-    local colX = gridLeft + tailX
-    -- Lay the tail top-down. The first pet's TOP aligns with the first group bar
-    -- (its label sits above, in the gap the group grid already leaves). Each later
-    -- slot's TOP = previous slot's BOTTOM minus its gap -- so we must advance by the
-    -- BAR HEIGHT plus the gap, not just the gap (the old chain SetPoint did this
-    -- implicitly by anchoring to the previous button's BOTTOMLEFT).
-    local y = topY
+    if c1 and c1.GetTop and fh.GetTop then
+        local ct, ht = c1:GetTop(), fh:GetTop()
+        if ct and ht then firstBarDy = ct - ht end
+    end
+    -- Lay the tail top-down, anchored to the header's TOPLEFT. Each later slot is
+    -- one bar-height + gap lower than the previous (the old chain SetPoint did this
+    -- implicitly via the previous button's BOTTOMLEFT).
+    local yOff = firstBarDy
     local placedAny = false
     for i = 1, PETPOOL do
         local a = petAnchors[i]
         if a then
             if i <= (petCount or 0) then
-                if placedAny then
-                    -- Advance past the previous bar, then leave the row gap.
-                    y = y - d.h - (d.rspace + 2)
-                end
+                if placedAny then yOff = yOff - d.h - (d.rspace + 2) end
                 a:ClearAllPoints()
-                a:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", colX, y)
+                a:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, yOff)
                 placedAny = true
             else
                 a:ClearAllPoints()
@@ -1375,14 +1377,12 @@ function PositionTailAnchor(petCount, showTarget)
     if targetAnchor then
         if showTarget then
             if placedAny then
-                -- Target below the last pet: past its bar, plus room for its label.
-                y = y - d.h - (LABELH + 2)
+                yOff = yOff - d.h - (LABELH + 2)
             else
-                -- No pets: the target is the first block, top-aligned with the grid.
-                y = topY
+                yOff = firstBarDy
             end
             targetAnchor:ClearAllPoints()
-            targetAnchor:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", colX, y)
+            targetAnchor:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, yOff)
         else
             targetAnchor:ClearAllPoints()
             targetAnchor:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
