@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v147-hotskip-dispellables"
+HealBot_SecurePanel.VERSION = "v148-split-zones-adaptive"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -270,6 +270,60 @@ local HBSD_FormatHealth = HBSD.FormatHealth
 -- puts its tracked-debuff icon on the opposite side from the HoT row). Uses the
 -- list ScanDispellables stashed on the button in SyncVisual.
 local MAX_DISPEL_ICONS = 6
+
+-- Shared fit for one icon zone: pick the largest icon size (<= pref) that keeps
+-- n icons inside availW x availH using up to maxRows rows; if even MIN_ICON can't
+-- fit, use MIN_ICON and fit as many columns as possible. Returns iScale, perRow,
+-- maxFitRows. Pure (no panel state) so both the dispellable and HoT rows reuse it.
+local function FitIconGrid(n, availW, availH, pref, MIN_ICON, GAP, maxRows)
+    if n <= 0 then return pref, 1, 1 end
+    if availW < MIN_ICON then availW = MIN_ICON end
+    if availH < MIN_ICON then availH = MIN_ICON end
+    local function sizeForCols(per)
+        if per <= 0 then return pref end
+        return math.floor((availW - (per - 1) * GAP) / per)
+    end
+    local function sizeForRows(rows)
+        if rows <= 1 then return availH end
+        return math.floor((availH - (rows - 1) * GAP) / rows)
+    end
+    local bestSize, bestPer = 0, math.max(1, n)
+    for rows = 1, maxRows do
+        local per = math.ceil(n / rows)
+        local s = math.min(pref, sizeForCols(per), sizeForRows(rows))
+        if s >= MIN_ICON and (s > bestSize or (s == bestSize and rows < math.ceil(n / bestPer))) then
+            bestSize, bestPer = s, per
+        end
+    end
+    local iScale, perRow
+    if bestSize >= MIN_ICON then
+        iScale, perRow = bestSize, bestPer
+    else
+        iScale = MIN_ICON
+        perRow = math.max(1, math.floor((availW + GAP) / (MIN_ICON + GAP)))
+    end
+    local maxFitRows = math.max(1, math.floor((availH + GAP) / (iScale + GAP)))
+    if maxFitRows > maxRows then maxFitRows = maxRows end
+    return iScale, perRow, maxFitRows
+end
+
+-- Width of the reserved LEFT zone for the dispellable-debuff row, shared by both
+-- rows so they agree on the boundary (no cyclic dependency). Depends only on the
+-- dispellable COUNT and the configured icon size, capped to 45% of the bar width
+-- so the HoT row always keeps usable space. Returns 0 when there are no debuffs.
+local function DispelZoneWidth(vb, bheight, scale)
+    local W = vb:GetWidth() or 0
+    local ndisp = #(vb.dispellables or {})
+    if ndisp > MAX_DISPEL_ICONS then ndisp = MAX_DISPEL_ICONS end
+    if ndisp <= 0 or W <= 0 then return 0 end
+    local pref = (bheight * scale) - 2
+    if pref < 8 then pref = 8 end
+    local needed = 1 + ndisp * (pref + 1)
+    local cap = math.floor(W * 0.45)
+    if needed > cap then needed = cap end
+    return needed
+end
+
 local function RenderDispellables(vb)
     -- Same rationale as SyncIcons: during a possession mini-game, only the
     -- NPC/pet tokens carry real auras, so hide the dispellable row on player bars.
@@ -285,26 +339,47 @@ local function RenderDispellables(vb)
     local sk = cfg and cfg.Current_Skin
     local bheight = (cfg and cfg.bheight and cfg.bheight[sk]) or 22
     local scale = (cfg and cfg.IconScale and cfg.IconScale[sk]) or 0.7
-    local iScale = (bheight * scale) - 2
-    if iScale < 6 then iScale = 6 end
+    local pref = (bheight * scale) - 2
+    if pref < 8 then pref = 8 end
+    local MIN_ICON = 8
+    local GAP = 1
+    local x2 = cfg.HoTx2Bar and cfg.HoTx2Bar[sk] == 1
     local durShow = (cfg and cfg.IconTextDurationShow and cfg.IconTextDurationShow[sk]) or 9
     local durWarn = (cfg and cfg.IconTextDurationWarn and cfg.IconTextDurationWarn[sk]) or 3
     local textScale = (cfg and cfg.IconTextScale and cfg.IconTextScale[sk]) or 0.75
     -- Lift above the mana strip (set by SyncVisual before this runs) so the
     -- left dispellable icons don't cover the power bar.
     local manaH = vb._manaH or 0
+    -- Fit the debuffs inside the reserved LEFT zone (shared width with the HoT
+    -- row via DispelZoneWidth). Same adaptive fit as the HoT row: shrink and wrap
+    -- to a 2nd row when many debuffs, hide the overflow past the row cap.
+    local W = vb:GetWidth() or (bheight * 5)
+    local barH = vb:GetHeight() or bheight
+    local zoneW = DispelZoneWidth(vb, bheight, scale)
+    local availW = zoneW - 1
+    if availW < MIN_ICON then availW = MIN_ICON end
+    local availH = barH - manaH - 2
+    if availH < MIN_ICON then availH = MIN_ICON end
+    local n = #list
+    if n > MAX_DISPEL_ICONS then n = MAX_DISPEL_ICONS end
+    local maxRows = x2 and 2 or 1
+    local iScale, perRow, maxFitRows = FitIconGrid(n, availW, availH, pref, MIN_ICON, GAP, maxRows)
+    local visible = perRow * maxFitRows
+    if visible > MAX_DISPEL_ICONS then visible = MAX_DISPEL_ICONS end
     local shown = 0
     for i = 1, MAX_DISPEL_ICONS do
         local ic = GetVisualDispelIcon(vb, i)
-        local item = list[i]
+        local item = (i <= visible) and list[i] or nil
         if item then
             ic.tex:SetTexture(item.tex)
             ic.tex:SetTexCoord(0, 1, 0, 1)
             ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
             ic.tex:ClearAllPoints()
-            -- Lay the dispellable icons out in a horizontal row along the bottom
-            -- edge, growing rightward from the left edge, lifted above the mana strip.
-            ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT", 1 + (i - 1) * (iScale + 1), 1 + manaH)
+            -- Grow rightward from the left edge, wrapping to a 2nd row above the
+            -- first, all inside the reserved zone, lifted above the mana strip.
+            local col = (i - 1) % perRow
+            local row = math.floor((i - 1) / perRow)
+            ic.tex:SetPoint("BOTTOMLEFT", vb, "BOTTOMLEFT", 1 + col * (iScale + GAP), 1 + manaH + row * (iScale + GAP))
             ic.tex:SetAlpha(1)
             ic.tex:Show()
             if item.sec >= 0 and item.sec <= durShow then
@@ -581,53 +656,18 @@ local function LayoutIcons(vb, list, unit)
     local barH = vb:GetHeight() or bheight
     local GAP = 1
     local MARGIN = 2
-    -- Reserve the LEFT zone occupied by the dispellable-debuff row (drawn by
-    -- RenderDispellables from the left edge at the CONFIGURED icon size) so the
-    -- HoT row never overlaps it. vb.dispellables is set by SyncVisual before this.
-    local dispellableW = 0
-    local ndisp = #(vb.dispellables or {})
-    if ndisp > MAX_DISPEL_ICONS then ndisp = MAX_DISPEL_ICONS end
-    if ndisp > 0 then
-        local dScale = math.max(6, (bheight * scale) - 2)
-        dispellableW = 1 + ndisp * (dScale + GAP)
-    end
+    -- SPLIT-ZONES: the LEFT zone is reserved for the dispellable-debuff row (its
+    -- width is shared with RenderDispellables via DispelZoneWidth so both agree on
+    -- the boundary). When there are NO dispellables the zone is 0 and the HoT row
+    -- uses the full bar width (minus a 1px edge margin).
+    local dispellableW = DispelZoneWidth(vb, bheight, scale)
     local availW = W - MARGIN - dispellableW
     if availW < MIN_ICON then availW = MIN_ICON end
     local availH = barH - manaH - 2
     if availH < MIN_ICON then availH = MIN_ICON end
 
-    local function sizeForCols(per)
-        if per <= 0 then return pref end
-        return math.floor((availW - (per - 1) * GAP) / per)
-    end
-    local function sizeForRows(rows)
-        if rows <= 1 then return availH end
-        return math.floor((availH - (rows - 1) * GAP) / rows)
-    end
-
     local maxRows = x2 and 2 or 1
-    local bestSize, bestPer = 0, math.max(1, n)
-    for rows = 1, maxRows do
-        local per = math.ceil(n / rows)
-        local s = math.min(pref, sizeForCols(per), sizeForRows(rows))
-        if s >= MIN_ICON and (s > bestSize or (s == bestSize and rows < math.ceil(n / bestPer))) then
-            bestSize, bestPer = s, per
-        end
-    end
-
-    local iScale, perRow
-    if bestSize >= MIN_ICON then
-        iScale, perRow = bestSize, bestPer
-    else
-        -- Even the minimum icon overflows at the allowed row count: use the minimum
-        -- size and fit as many columns as possible; the cap below hides the rest.
-        iScale = MIN_ICON
-        perRow = math.max(1, math.floor((availW + GAP) / (MIN_ICON + GAP)))
-    end
-    -- How many rows actually fit at the chosen size; icons beyond perRow*maxFitRows
-    -- are hidden (prevents vertical overflow past the bar top / name text).
-    local maxFitRows = math.max(1, math.floor((availH + GAP) / (iScale + GAP)))
-    if maxFitRows > 2 then maxFitRows = 2 end
+    local iScale, perRow, maxFitRows = FitIconGrid(n, availW, availH, pref, MIN_ICON, GAP, maxRows)
     local visible = perRow * maxFitRows
     if visible > MAX_ICONS then visible = MAX_ICONS end
 
