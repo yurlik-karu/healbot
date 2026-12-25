@@ -11,6 +11,11 @@
 
 HBSD = HBSD or {}
 
+-- name -> icon texture path, learned from live UnitAura queries while we can see
+-- them. Used to keep HoT icons rendering when a dead player can't read others'
+-- auras (see HBSD.LiveAuraTex).
+local hbsdTexCache = {}
+
 -- Stack count of a named aura on a unit (HELPFUL then HARMFUL). HealBot's own
 -- stack tables are file-local, so we read bCount straight from UnitAura.
 function HBSD.AuraStacks(unit, name)
@@ -61,8 +66,11 @@ function HBSD.InHealRange(unit)
     -- update (losing the mana bar below), so swallow it and treat as unknown.
     local ok, r = pcall(HealBot_UnitInRange, spell, unit)
     if not ok then return nil end
+    -- 1=in range. 0=out of range. -1=out of range AND not visible (too far /
+    -- off the map) -- classic HealBot fades these too, so treat as out of range.
+    -- Only a genuine nil (no spell / API error) is "unknown" -> reachable.
     if r == 1 then return true
-    elseif r == 0 then return false end
+    elseif r == 0 or r == -1 then return false end
     return nil
 end
 
@@ -315,11 +323,21 @@ function HBSD.LiveAuraTex(unit, name)
         while true do
             local n, _, tex = UnitAura(unit, i, fType)
             if not n then break end
-            if n == name then return tex end
+            if n == name then
+                if tex and tex ~= "" then
+                    hbsdTexCache[name] = tex
+                    return tex
+                end
+                return nil
+            end
             i = i + 1
         end
     end
-    return nil
+    -- Live query failed to find it. On 3.3.5 a DEAD player stops receiving
+    -- other units' aura data, so UnitAura returns nothing even though the HoT is
+    -- still active (its timer keeps ticking from HealBot's cache). Return the
+    -- texture we cached while alive so the icon doesn't blank out until resurrect.
+    return hbsdTexCache[name]
 end
 
 -- Bar color for a dispellable debuff type, from the user's CDCBarColour config.
