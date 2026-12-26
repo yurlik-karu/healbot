@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v170-vehicle-swap-toggleForVehicle"
+HealBot_SecurePanel.VERSION = "v171-no-dim-dead-friendly"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -576,6 +576,14 @@ local function SyncVisual(vb, secureBtn)
     -- to be loaded on the client returns nil, so without this they'd wrongly look
     -- healable; a non-group friendly NPC (also nil) stays bright.
     local dim = HBSD_ShouldDimUnit(unit)
+    -- A dead friendly is a valid RESURRECTION target, not an unreachable one:
+    -- a heal spell can't land on a corpse (IsSpellInRange returns 0/nil), which
+    -- would otherwise fade the body you're about to res. Never dim a dead
+    -- friendly -- keep it bright so it reads as "ress me", matching the red/green
+    -- name below.
+    if dim and (not vb.isEnemy) and UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit) then
+        dim = false
+    end
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local function getc(k, dflt)
