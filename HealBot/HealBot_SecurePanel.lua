@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v162-pet-gap-and-aura-scan-perf"
+HealBot_SecurePanel.VERSION = "v163-dim-far-group-members"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -223,6 +223,7 @@ local lastIconDbg = "never"
 local AuraStacks        = HBSD.AuraStacks
 local HBSD_RangeSpell   = HBSD.RangeSpell
 local HBSD_TargetInRange = HBSD.TargetInRange
+local HBSD_ShouldDimUnit = HBSD.ShouldDimUnit
 local HBSD_ResSpell     = HBSD.ResSpell
 local HBSD_InResRange   = HBSD.InResRange
 
@@ -543,19 +544,19 @@ local function SyncVisual(vb, secureBtn)
     -- досягаемости"): a friendly unit we can't reach with a heal is faded so
     -- the healable targets stand out. Fading the whole visual frame (backdrop +
     -- fill + text + icons) is the clearest "can't reach this one" signal.
-    -- We use the STRICT heal-range check (HBSD.TargetInRange), which dims only
-    -- when our heal spell is genuinely castable on this unit but too far
-    -- (IsSpellInRange == 0). A unit the spell can't target at all (IsSpellInRange
-    -- == nil, e.g. a non-healable NPC) is treated as unknown -> never dimmed, so
-    -- a friendly NPC standing next to us isn't falsely faded.
-    local inRange = HBSD_TargetInRange(unit)
+    -- HBSD.ShouldDimUnit handles the two 3.3.5 range outcomes: IsSpellInRange==0
+    -- (castable-but-too-far -> dim anyone) and ==nil (unresolvable distance).
+    -- nil dims ONLY group members -- on 3.3.5 a raid/party member who is too far
+    -- to be loaded on the client returns nil, so without this they'd wrongly look
+    -- healable; a non-group friendly NPC (also nil) stays bright.
+    local dim = HBSD_ShouldDimUnit(unit)
     local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local function getc(k, dflt)
         if cfg and cfg[k] and cfg[k][sk] ~= nil then return cfg[k][sk] end
         return dflt
     end
-    if inRange == false and not vb.isEnemy then
+    if dim and not vb.isEnemy then
         -- Respect the skin's "вне досягаемости" alpha but keep a floor so the
         -- bar stays recognizable (we fade the whole frame, not just the fill).
         local a = getc("bardisa", 0.35)
@@ -564,7 +565,7 @@ local function SyncVisual(vb, secureBtn)
     else
         vb:SetAlpha(1)
     end
-    vb._dimmed = (inRange == false and not vb.isEnemy)
+    vb._dimmed = (dim and not vb.isEnemy)
 
     -- Name color for dead friendlies (mirrors the classic panel): green while
     -- being resurrected, red when a resurrection is available, dark red for a

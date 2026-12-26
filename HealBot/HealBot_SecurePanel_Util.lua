@@ -122,6 +122,27 @@ function HBSD.TargetInRange(unit)
     return nil
 end
 
+-- Whether a friendly unit's bar should be FADED as "out of heal reach".
+-- This unifies the two failure modes of the 3.3.5 range API:
+--   * IsSpellInRange == 0  -> castable-but-too-far. Always dim (any friendly).
+--   * IsSpellInRange == nil -> the spell can't resolve a distance for this unit.
+--     On 3.3.5 this is what you get for a RAID/PARTY member who is too far to be
+--     loaded on the client (off-screen / across the map). Those ARE real heal
+--     targets that are simply unreachable, so we DIM them. But a non-group unit
+--     (a friendly NPC we can't heal, e.g. a quest guard) also returns nil and
+--     must stay BRIGHT. So nil dims ONLY for group members.
+-- Group membership is the discriminator: raidN/partyN/pet/self are group units;
+-- a bare "target" pointing at an NPC is not.
+function HBSD.ShouldDimUnit(unit)
+    if unit == "player" then return false end
+    local r = HBSD.TargetInRange(unit)
+    if r == false then return true end        -- too far, castable: dim anyone
+    if r == true then return false end         -- in range: never dim
+    -- r == nil: dim only if this unit is actually in our group.
+    local inGroup = (UnitInRaid and UnitInRaid(unit)) or (UnitInParty and UnitInParty(unit))
+    return inGroup and true or false
+end
+
 -- The class resurrection spell (priest Resurrection / druid Revive / paladin
 -- Redemption / shaman Ancestral Spirit). Built directly from the localization
 -- constants by class -- HealBot's SmartCast_Res is only populated after its own
