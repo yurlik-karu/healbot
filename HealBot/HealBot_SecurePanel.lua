@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v163-dim-far-group-members"
+HealBot_SecurePanel.VERSION = "v164-possession-debuffs-on-players"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then

@@ -330,7 +330,16 @@ end
 -- them on every player bar. Outside a possession this is always true.
 function HBSD.ShouldShowBarIcons(unit)
     if not (UnitHasVehicleUI and UnitHasVehicleUI("player")) then return true end
-    return HBSD.IsPetToken(unit)
+    -- Possession mini-game. Show the icon row on the controllable NPC/pet
+    -- tokens AND on the possessing players themselves (UnitHasVehicleUI==true).
+    -- The mini-game applies its BUFFS to the NPC token but its DEBUFFS to the
+    -- player token, so suppressing all player bars (the old behaviour) hid every
+    -- debuff. SyncIcons routes both pet tokens and vehicle units through the
+    -- direct ScanAllAuras scan (not HealBot's stale GUID-keyed HoT engine), so
+    -- enabling player bars here surfaces the real debuffs without the old
+    -- orphan/timer-only-icon garbage. Non-possessing players (no vehicle UI)
+    -- stay suppressed.
+    return HBSD.IsPetToken(unit) or HBSD.IsVehicleUnit(unit)
 end
 
 -- Scan a unit's harmful auras DIRECTLY from the client (not HealBot's curated
