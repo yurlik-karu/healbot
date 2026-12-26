@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v165-revert-possession-player-icons**, HEAD `9c51301`, clean working tree.
+> Current state: **v166-guard-tail-anchor-combat**, HEAD `10402fe`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -224,6 +224,7 @@ veh=true players.
 | `f05453e` | v163 | `HBSD.ShouldDimUnit`: dim far GROUP members (3.3.5 `IsSpellInRange` returns `nil` for an unloaded/off-screen raid member, not `0`); nil dims only for `UnitInRaid`/`UnitInParty` units, non-group NPC targets stay bright |
 | `a9e64e8` | v164 | Possession debuffs: `ShouldShowBarIcons` now also allows vehicle/possessing-player units. Mini-game BUFFS are on the NPC token but DEBUFFS are on the player token; suppressing all player bars hid the debuffs. `SyncIcons` reads vehicle units via direct `ScanAllAuras`, so no stale-engine garbage **(REVERTED in v165 — wrong hypothesis: it added player-aura noise and still didn't show the debuff)** |
 | `9c51301` | v165 | Revert v164 (player-token icons were noise, debuff is NOT on the player token). Extend `/hbsecdbg` possession probe to dump each token's HELPFUL+HARMFUL auras by name → find the real token carrying the mini-game debuff before fixing |
+| `10402fe` | v166 | Guard `PositionTailAnchor` with `InCombatLockdown()`. The `/hbsecdbg` log proved the Secure UI error names our OWN frame (`...PetAnchor1:ClearAllPoints()`): a secure button anchored to a frame makes that frame protected, so per-tick ClearAllPoints errors in combat. The tail was already frozen in combat (secure button position is locked), so this only removes the error spam |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
@@ -280,6 +281,39 @@ anchoring is not the source. The error is HealBot's own tainted code calling
 `ClearAllPoints` on a secure frame in a protected context -- the same root as the
 deferred **Priority 1** (secure headers not XML-declared, so the panel isn't
 trusted). Not yet fixed; needs the XML-declaration work.
+
+### Secure UI taint / ClearAllPoints error (v166) - RESOLVED (for our frame)
+The `/hbsecdbg` aura-dump log captured the error verbatim:
+`Ошибка интерфейсной операции... HealBot, HealBot_SecurePanelPetAnchor1:ClearAllPoints()`.
+It names OUR tainted-looking anchor frame. Root cause: a secure pet/target
+button (`SecureUnitButtonTemplate`) is anchored to `petAnchors[i]`, and
+**anchoring a secure frame to a frame makes that frame protected too**. So
+`PositionTailAnchor`'s per-tick `ClearAllPoints`/`SetPoint` on the anchors errors
+in combat. The tail could never move in combat anyway (secure button position is
+locked), so it had been silently frozen at its last out-of-combat position -- the
+per-tick calls only produced error spam. v166 guards `PositionTailAnchor` with
+`InCombatLockdown()`. NOTE: this is a DIFFERENT, now-fixed taint than the still-
+open Priority 1 (HealBot's own code touching the un-XML-declared headers).
+
+### Possession aura ground truth (from the /hbsecdbg aura dump) - CONFIRMED
+The mini-game debuff **`Примерзание`** (freeze, -30% move speed) and the
+`Снежное вдохновение` buff live on the **NPC/pet tokens** (`pet`, `partypetN`,
+`raidpetN`), NOT on the player tokens (`raidN`/`player`). Player tokens carry
+only their own class buffs + server auras (VIP/Премиум/Орда/Созвездие...). So
+icons-on-pet-tokens-only is the CORRECT design; v164's player-token icons were
+pure noise (reverted). `ScanAllAuras`/`ScanHarmfulAuras` DO read `Примерзание`
+from the pet token (it appears in the dump), so the debuff should render on the
+pet bar -- if it shows as timer/stack-only with no icon, the issue is the
+TEXTURE for that aura on the pet token, not the scan.
+
+### Pet count < alive NPCs (OPEN)
+`/hbsecdbg` showed `pets=3` while 5 NPCs were alive. `UpdatePets` only
+`Show()`/`BindPetUnit` (SetAttribute) pet buttons when `safe and sig ~= lastPetSig`
+-- both Show and SetAttribute are PROTECTED in combat, so pet tokens that appear
+mid-fight (possession starts in combat, NPCs respawn) can't be shown until the
+next out-of-combat window. Needs a design that pre-binds/pre-shows the pet pool
+out of combat (bind all PETPOOL slots to their tokens once, toggle only the
+tainted visual per tick) so new tokens appear without a protected call.
 
 ### HoT icons on player death (v155)
 On 3.3.5 a DEAD player stops receiving other units' aura data, so `UnitAura`
