@@ -16,20 +16,44 @@ HBSD = HBSD or {}
 -- auras (see HBSD.LiveAuraTex).
 local hbsdTexCache = {}
 
--- Stack count of a named aura on a unit (HELPFUL then HARMFUL). HealBot's own
--- stack tables are file-local, so we read bCount straight from UnitAura.
-function HBSD.AuraStacks(unit, name)
-    if not (unit and name and UnitAura) then return 0 end
+-- Per-unit aura snapshot: ONE UnitAura scan per unit per short interval, cached
+-- as a name -> {tex,count} lookup. The visual layer asks for the texture AND the
+-- stack count of every icon on a bar every updater tick; scanning the aura list
+-- once per icon was O(icons x auras) per bar (100k+ UnitAura calls/sec in a
+-- raid), which cost real FPS. GetTime() does not advance within a frame, so all
+-- per-icon lookups in one tick share a single scan.
+local auraSnap = {}
+local SNAP_TTL = 0.1
+function HBSD.AuraSnapshot(unit)
+    if not (unit and UnitAura) then return nil end
+    local now = GetTime()
+    local s = auraSnap[unit]
+    if s and (now - s.t) < SNAP_TTL then return s.byName end
+    local byName = {}
     for _, filter in ipairs({ "HELPFUL", "HARMFUL" }) do
         local i = 1
         while true do
-            local n, _, _, count, _, _, _, _, _, _, sid = UnitAura(unit, i, filter)
+            -- Sirus client UnitAura layout: 1=name, 3=texture, 4=count.
+            local n, _, icon, count = UnitAura(unit, i, filter)
             if not n then break end
-            if n == name then return count or 1 end
+            if not byName[n] then
+                byName[n] = { tex = icon, count = count or 1 }
+            end
             i = i + 1
         end
     end
-    return 0
+    auraSnap[unit] = { t = now, byName = byName }
+    return byName
+end
+
+-- Stack count of a named aura on a unit (HELPFUL then HARMFUL). HealBot's own
+-- stack tables are file-local, so we read bCount straight from UnitAura (via the
+-- per-unit snapshot so repeated lookups on one bar don't rescan the aura list).
+function HBSD.AuraStacks(unit, name)
+    if not (unit and name) then return 0 end
+    local byName = HBSD.AuraSnapshot(unit)
+    local e = byName and byName[name]
+    return e and e.count or 0
 end
 
 -- The heal spell used for range checks, chosen by class (mirrors HealBot's
@@ -336,24 +360,14 @@ end
 -- actual aura returns the correct texture on this client.
 function HBSD.LiveAuraTex(unit, name)
     if not (unit and name and UnitAura) then return nil end
-    for filter = 1, 2 do
-        local fType = (filter == 1) and "HELPFUL" or "HARMFUL"
-        local i = 1
-        while true do
-            local n, _, tex = UnitAura(unit, i, fType)
-            if not n then break end
-            if n == name then
-                if tex and tex ~= "" then
-                    hbsdTexCache[name] = tex
-                    return tex
-                end
-                return nil
-            end
-            i = i + 1
-        end
+    local byName = HBSD.AuraSnapshot(unit)
+    local e = byName and byName[name]
+    if e and e.tex and e.tex ~= "" then
+        hbsdTexCache[name] = e.tex
+        return e.tex
     end
     -- Live query failed to find it. On 3.3.5 a DEAD player stops receiving
-    -- other units' aura data, so UnitAura returns nothing even though the HoT is
+    -- other units' aura data, so the snapshot is empty even though the HoT is
     -- still active (its timer keeps ticking from HealBot's cache). Return the
     -- texture we cached while alive so the icon doesn't blank out until resurrect.
     return hbsdTexCache[name]
