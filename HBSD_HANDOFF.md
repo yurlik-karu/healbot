@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v166-guard-tail-anchor-combat**, HEAD `10402fe`, clean working tree.
+> Current state: **v168-permanent-aura-alpha**, HEAD `dedaec3`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -225,6 +225,8 @@ veh=true players.
 | `a9e64e8` | v164 | Possession debuffs: `ShouldShowBarIcons` now also allows vehicle/possessing-player units. Mini-game BUFFS are on the NPC token but DEBUFFS are on the player token; suppressing all player bars hid the debuffs. `SyncIcons` reads vehicle units via direct `ScanAllAuras`, so no stale-engine garbage **(REVERTED in v165 — wrong hypothesis: it added player-aura noise and still didn't show the debuff)** |
 | `9c51301` | v165 | Revert v164 (player-token icons were noise, debuff is NOT on the player token). Extend `/hbsecdbg` possession probe to dump each token's HELPFUL+HARMFUL auras by name → find the real token carrying the mini-game debuff before fixing |
 | `10402fe` | v166 | Guard `PositionTailAnchor` with `InCombatLockdown()`. The `/hbsecdbg` log proved the Secure UI error names our OWN frame (`...PetAnchor1:ClearAllPoints()`): a secure button anchored to a frame makes that frame protected, so per-tick ClearAllPoints errors in combat. The tail was already frozen in combat (secure button position is locked), so this only removes the error spam |
+| `18983a2` | v167 | (Superseded by v168 as the real fix; harmless to keep) `HBSD_IconTex` falls back to `HealBot_Icon_Texture` for blank pet/NPC icons. The aura dump showed `hb=-` for ALL custom auras (HealBot knows none of them), so this fallback never fires for the mini-game auras -- kept only as a general safety net |
+| `dedaec3` | v168 | **Real fix for blank pet/NPC debuff icons.** `LayoutIcons` set icon alpha via `HealBot_HoT_AlphaValue(item.sec)`, which returns 0 for `sec<0`. HealBot uses `sec<0` = "expired HoT", but OUR direct scan uses it for "no expiration time" = a PERMANENT aura (the mini-game freeze `Примерзание`). So permanent debuffs rendered at alpha 0 (invisible icon, correctly no timer). Now apply the fade only in the 0..6s window; permanent auras stay full alpha |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
@@ -305,6 +307,21 @@ pure noise (reverted). `ScanAllAuras`/`ScanHarmfulAuras` DO read `Примерз
 from the pet token (it appears in the dump), so the debuff should render on the
 pet bar -- if it shows as timer/stack-only with no icon, the issue is the
 TEXTURE for that aura on the pet token, not the scan.
+
+### Blank pet/NPC aura icons = permanent-aura alpha bug (v168) - RESOLVED
+The `/hbsecdbg` aura dump (which now prints `tex=`/`hb=` per aura) settled it:
+`Примерзание` returns a REAL texture from `UnitAura` (`Spell_Frost_ArcticWinds`),
+so it was NOT a missing-texture problem (v167's guess was wrong; `hb=-` shows
+HealBot knows none of these custom auras, so its cache is no help). The actual
+bug: `LayoutIcons` did `SetAlpha(HealBot_HoT_AlphaValue(item.sec))`, and that
+HealBot helper returns **0 for `sec<0`**. In HealBot `sec<0` means an expired
+HoT, but our direct aura scan uses `sec = -1` for auras with **no expiration
+time** = permanent auras. So permanent debuffs (the freeze) drew at alpha 0:
+invisible icon AND (correctly) no timer. Fix: only fade in the 0..6s window;
+`sec<0` (permanent) renders at full alpha. NOTE: the Sirus client's own raid
+frames (`_Sirus/Interface/FrameXML/CompactUnitFrame.lua`) read the icon the same
+way we do (`UnitAura` 3rd return -> `SetTexture(icon)`), confirming the texture
+was always available.
 
 ### Pet count < alive NPCs (OPEN)
 `/hbsecdbg` showed `pets=3` while 5 NPCs were alive. `UpdatePets` only
