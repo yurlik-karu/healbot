@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v164-possession-debuffs-on-players"
+HealBot_SecurePanel.VERSION = "v165-revert-possession-player-icons"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2642,6 +2642,19 @@ function HealBot_SecurePanel_Diag()
             end
             DEFAULT_CHAT_FRAME:AddMessage(string.format("  %-12s name=%s hp=%s/%s veh=%s",
                 u, tostring(UnitName and UnitName(u)), tostring(hp), tostring(maxhp), veh))
+            -- Dump the unit's auras so we can see WHERE the mini-game debuff
+            -- actually lives (player token vs NPC token) instead of guessing.
+            if UnitAura then
+                for _, flt in ipairs({ "HELPFUL", "HARMFUL" }) do
+                    local i = 1
+                    while true do
+                        local n = UnitAura(u, i, flt)
+                        if not n then break end
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format("      %s #%d %s", flt, i, n))
+                        i = i + 1
+                    end
+                end
+            end
         end
         probe("player"); probe("pet")
         local np = GetNumPartyMembers and GetNumPartyMembers() or 0
