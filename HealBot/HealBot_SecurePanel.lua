@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v169-pet-header-migration"
+HealBot_SecurePanel.VERSION = "v170-vehicle-swap-toggleForVehicle"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -278,6 +278,7 @@ local ScanStealables    = HBSD.ScanStealables
 local HBSD_LiveAuraTex  = HBSD.LiveAuraTex
 local HBSD_IsPetToken   = HBSD.IsPetToken
 local HBSD_IsVehicleUnit = HBSD.IsVehicleUnit
+local HBSD_DisplayUnit = HBSD.DisplayUnit
 local HBSD_ShouldShowBarIcons = HBSD.ShouldShowBarIcons
 local HBSD_ScanAllAuras = HBSD.ScanAllAuras
 local HBSD_ScanHarmfulAuras = HBSD.ScanHarmfulAuras
@@ -468,6 +469,12 @@ local function SyncVisual(vb, secureBtn)
 
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit or not UnitExists(unit) then vb:Hide(); return end
+    -- Mirror the client's toggleForVehicle remap for the DISPLAY: a raid/party
+    -- member (or self) who is possessing an NPC is shown/healed as that NPC
+    -- (raidpetN/pet), so the bar keeps its group-grid slot instead of dropping
+    -- out. The secure click path applies the same remap, so heals land on the NPC.
+    local rawUnit = unit
+    unit = HBSD_DisplayUnit(unit)
     vb._unit = unit
     vb:Show()
     vb:SetAlpha(1)
@@ -478,10 +485,12 @@ local function SyncVisual(vb, secureBtn)
     vb.pc:SetPoint("TOPRIGHT", vb, "TOPRIGHT", -4, -2)
 
     local name = UnitName(unit) or "???"
-    -- While possessing an NPC, "player" reports the NPC's name. Show the real
-    -- player's name instead (cached from before possession) so the bar is still
-    -- identifiable as yours; the bar's HP already reflects the NPC you control.
-    if unit == "player" and HBSD_IsPossessing() and realPlayerName then
+    -- While possessing an NPC, the NPC token reports the NPC's name. For the
+    -- SELF bar (rawUnit=="player"), show the real player's name instead (cached
+    -- from before possession) so the bar is still identifiable as yours; the
+    -- bar's HP already reflects the NPC you control. Other members' bars show
+    -- their NPC's name (the controllable unit).
+    if rawUnit == "player" and HBSD_IsPossessing() and realPlayerName then
         name = realPlayerName
     end
     vb._rawName = name
@@ -1141,6 +1150,11 @@ local function ConfigureHeader(h, entry)
         local dd = SkinDims()
         child:SetWidth(dd.w)
         child:SetHeight(dd.h)
+        -- toggleForVehicle: when this child's unit is in a vehicle (possession
+        -- mini-game), the client's secure click path remaps raidN->raidpetN so
+        -- the bar heals the NPC. Runs in a secure context, so it applies even to
+        -- a child created mid-combat.
+        child:SetAttribute("toggleForVehicle", true)
     end
     -- Inclusion flags. entry.kind: "all" (flat), "raid" (one subgroup via
     -- groupFilter), "party" (the 5-man party + self), "pet" (all pets).
@@ -2126,7 +2140,7 @@ end
 -- shows a child per token (reflowing in combat on its own); we only draw the
 -- tainted visual layer over each shown child and (out of combat) bind its clicks.
 -- Returns the number of pet bars shown this tick.
-local function UpdatePets(dims, safe)
+local function UpdatePets(dims, safe, groupGUIDs)
     if not petHeader then return 0 end
     -- Refresh the pet-token cache the target cell consults to hide a redundant
     -- target that's already shown as a pet bar (the header itself decides which
@@ -2147,7 +2161,16 @@ local function UpdatePets(dims, safe)
     local n = 0
     for i = 1, MAX do
         local b = shown and petHeader:GetAttribute("child" .. i) or nil
-        if b and b:IsShown() then
+            local pu = b and b:IsShown() and SecureButton_GetUnit(b) or nil
+            -- With the vehicle swap, a possessing member's NPC already appears as a
+            -- swapped bar in the group grid. Skip a pet bar that shows the same NPC
+            -- (same GUID) so it isn't drawn twice.
+            local dup = false
+            if pu and groupGUIDs and HealBot_UnitGUID then
+                local g = HealBot_UnitGUID(pu)
+                if g and groupGUIDs[g] then dup = true end
+            end
+            if b and b:IsShown() and not dup then
             n = n + 1
             if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
                 b:SetWidth(dims.w); b:SetHeight(dims.h)
@@ -2309,6 +2332,11 @@ local function UpdaterTick(self, elapsed)
     -- Iterate every active header, assigning a running GLOBAL index into the
     -- visual.vb pool so each secure child maps to exactly one visual button.
     local gidx = 0
+        -- GUIDs of the units currently shown as group-grid bars (using the DISPLAY
+        -- unit, i.e. the NPC token for a swapped/possessing member). The pet column
+        -- consults this so an NPC that already appears as a swapped group bar is not
+        -- duplicated as a pet bar.
+        local groupGUIDs = {}
     for _, a in ipairs(activeHeaders) do
         local cnt = 0
         for i = 1, MAX do
@@ -2325,8 +2353,17 @@ local function UpdaterTick(self, elapsed)
                     b:SetHeight(dims.h)
                     needRelayout = true
                 end
+                -- Ensure the vehicle remap is set on children that existed before
+                -- this feature (initialConfigFunction only fires for NEW children).
+                if safe and b:GetAttribute("toggleForVehicle") ~= true then
+                    b:SetAttribute("toggleForVehicle", true)
+                end
                 if safe then BindClicks(b, gidx); ApplyResBind(b) end
                 SyncVisual(GetVisualButton(gidx), b)
+                -- Record the GUID of the unit this group bar shows (the NPC token
+                -- for a swapped member) so the pet column can skip duplicates.
+                local gu = HealBot_UnitGUID and HealBot_UnitGUID(HBSD_DisplayUnit(SecureButton_GetUnit(b)))
+                if gu then groupGUIDs[gu] = true end
             elseif visual.vb[gidx + 1] then
                 visual.vb[gidx + 1]:Hide()
             end
@@ -2345,7 +2382,7 @@ local function UpdaterTick(self, elapsed)
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
     -- Update pets BEFORE the target cell: UpdateTargetCell consults the pet
     -- cache (currentPetUnits) to hide a redundant target that's already a pet bar.
-    local petCount = UpdatePets(dims, safe)
+    local petCount = UpdatePets(dims, safe, groupGUIDs)
     local showTarget = UpdateTargetCell(dims, safe)
     -- Re-anchor the grid only when its shape changes (group count, target
     -- visibility, pet count, column count, or bar size) -- not every tick.

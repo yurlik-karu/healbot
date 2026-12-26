@@ -319,6 +319,27 @@ function HBSD.IsVehicleUnit(unit)
     return UnitHasVehicleUI(unit) and true or false
 end
 
+-- The unit token to DISPLAY/HEAL for a given secure-button unit. During a
+-- possession/vehicle mini-game a raid/party member controls an NPC, and the
+-- client's own SecureUnitButtonTemplate remaps raidN->raidpetN (player->pet) at
+-- click time when the button has toggleForVehicle set. We mirror that here so
+-- the bar shows the NPC's name/HP/auras instead of the (hidden) player token,
+-- keeping the bar in its group-grid slot rather than dropping it. Returns the
+-- pet token only when the unit is a real raidN/partyN/player AND is in a
+-- vehicle; otherwise the unit unchanged.
+function HBSD.DisplayUnit(unit)
+    if not (unit and UnitHasVehicleUI) then return unit end
+    if not UnitHasVehicleUI(unit) then return unit end
+    -- player -> pet, raidN -> raidpetN, partyN -> partypetN (same gsub the
+    -- client uses in SecureButton_GetModifiedUnit).
+    local pet = unit:gsub("^[pP][lL][aA][yY][eE][rR]", "pet")
+    if pet == unit then
+        pet = unit:gsub("^([%a]+)([%d]+)", "%1pet%2")
+    end
+    if pet ~= unit and UnitExists and UnitExists(pet) then return pet end
+    return unit
+end
+
 -- Whether a bar's unit should show its HoT/debuff icon row AT ALL right now.
 -- During a possession mini-game the local player controls an NPC, and the
 -- mini-game's auras are applied to the NPC tokens (raidpetN/partypetN), NOT to
