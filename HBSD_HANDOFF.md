@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v162-pet-gap-and-aura-scan-perf**, HEAD `728aa75`, clean working tree.
+> Current state: **v163-dim-far-group-members**, HEAD `f05453e`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -221,6 +221,7 @@ veh=true players.
 | `c67e1cd` | v160 | Strict `HBSD.TargetInRange` (`IsSpellInRange` direct): dim only when castable-but-too-far (==0); nil (non-healable NPC) stays bright |
 | `fda58a8` | v161 | `HBSD.AuraSnapshot(unit)`: one `UnitAura` scan per unit per 0.1s; `AuraStacks`/`LiveAuraTex` read the cached name→{tex,count} lookup (was O(icons×auras)/tick) |
 | `728aa75` | v162 | Pet-column gap uses `d.rspace` (not `d.rspace+2`) to match group pitch; `AuraSnapshot` carries harmful/dispelType/expTime and the aura *scanners* read it too; `SyncVisual` caches secure-button geometry and re-anchors only on change |
+| `f05453e` | v163 | `HBSD.ShouldDimUnit`: dim far GROUP members (3.3.5 `IsSpellInRange` returns `nil` for an unloaded/off-screen raid member, not `0`); nil dims only for `UnitInRaid`/`UnitInParty` units, non-group NPC targets stay bright |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
@@ -252,12 +253,31 @@ never `SetPoint` the secure buttons in combat.
 bounding box (`PanelRect` = handle+headers+tail), matching classic. The vanilla
 `GameTooltip` stays bar-anchored (v152) - panel-anchoring both made them overlap.
 
-### Out-of-range dimming (v155 -> v160) - RESOLVED
+### Out-of-range dimming (v155 -> v160 -> v163) - RESOLVED
 `HealBot_UnitInRange` returns 1/0/-1 but COLLAPSES `IsSpellInRange==nil` (spell
 can't target this unit) into "out of range". For a non-healable NPC that's always
-"out of range" -> false dim. Final fix: `HBSD.TargetInRange` uses `IsSpellInRange`
+"out of range" -> false dim. v160: `HBSD.TargetInRange` uses `IsSpellInRange`
 directly and dims ONLY on 0 (castable but too far); nil -> unknown -> bright.
 Also `-1` (far AND not visible) is treated as out-of-range for group members.
+v163 (regression fix): on 3.3.5 `IsSpellInRange` returns **nil** (not 0) for a
+RAID/PARTY member who is too far to be loaded on the client (off-screen / across
+the map). v160's "nil -> bright" made those distant group members look healable.
+`HBSD.ShouldDimUnit(unit)` = dim when `IsSpellInRange==0` (any friendly) OR when
+it's nil AND `UnitInRaid(unit)`/`UnitInParty(unit)` (a real group member who's
+unreachable). A non-group friendly NPC (also nil) still stays bright, so the v160
+NPC-target fix is preserved. `SyncVisual` calls `ShouldDimUnit`.
+
+### Secure UI taint / ClearAllPoints error (OPEN -> Priority 1)
+In a 25-man raid the chat showed "Ошибка интерфейсной операции, вызванная
+модификацией: HealBot. HealBot_SecurePanel ... ClearAllPoints()". All OUR secure
+anchoring paths (PositionFromConfig, AnchorHeaderToHandle/Stack, AnchorFullGrid,
+RebuildHeaders, the roster-change relayout) ARE `safe`-guarded by
+`InCombatLockdown()`, and `PositionTailAnchor` only moves NON-secure tainted
+frames (never protected). `HealBot_Tooltip` is a plain Frame, so tooltip
+anchoring is not the source. The error is HealBot's own tainted code calling
+`ClearAllPoints` on a secure frame in a protected context -- the same root as the
+deferred **Priority 1** (secure headers not XML-declared, so the panel isn't
+trusted). Not yet fixed; needs the XML-declaration work.
 
 ### HoT icons on player death (v155)
 On 3.3.5 a DEAD player stops receiving other units' aura data, so `UnitAura`
