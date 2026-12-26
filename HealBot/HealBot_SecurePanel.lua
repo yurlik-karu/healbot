@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v165-revert-possession-player-icons"
+HealBot_SecurePanel.VERSION = "v166-guard-tail-anchor-combat"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1334,6 +1334,14 @@ end
 function PositionTailAnchor(petCount, showTarget)
     if not petAnchors[1] then return end
     if possessSwap then return end
+    -- The tail anchor frames are protected in combat: a secure pet/target button
+    -- is anchored to each one, and anchoring a secure frame to a frame makes that
+    -- frame protected too. So ClearAllPoints/SetPoint here errors in combat
+    -- ("...PetAnchor1:ClearAllPoints()"). The tail genuinely cannot move during
+    -- combat (a secure button's position is locked), so skip -- it stays at its
+    -- last out-of-combat position, which is exactly what happened before (minus
+    -- the per-tick error spam). Re-anchors the moment combat ends.
+    if InCombatLockdown and InCombatLockdown() then return end
     local d = SkinDims()
     local LABELH = 14
     local groups = {}
