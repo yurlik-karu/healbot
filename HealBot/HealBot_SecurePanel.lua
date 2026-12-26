@@ -2670,9 +2670,16 @@ function HealBot_SecurePanel_Diag()
                 for _, flt in ipairs({ "HELPFUL", "HARMFUL" }) do
                     local i = 1
                     while true do
-                        local n = UnitAura(u, i, flt)
+                        local n, _, icon = UnitAura(u, i, flt)
                         if not n then break end
-                        DEFAULT_CHAT_FRAME:AddMessage(string.format("      %s #%d %s", flt, i, n))
+                        -- Dump the texture too: distinguishes "UnitAura returns a
+                        -- blank icon" from "icon exists but our render drops it",
+                        -- and shows whether HealBot's cache knows the spell.
+                        local hb = (HealBot_Icon_Texture and HealBot_Icon_Texture(n)) or "-"
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format("      %s #%d %s | tex=%s | hb=%s",
+                            flt, i, n,
+                            (icon and icon ~= "") and (icon:match("[^\\/]+$") or icon) or "EMPTY",
+                            (hb ~= "-" and hb ~= "") and (hb:match("[^\\/]+$") or hb) or "-"))
                         i = i + 1
                     end
                 end
