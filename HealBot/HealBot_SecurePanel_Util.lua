@@ -31,13 +31,18 @@ function HBSD.AuraSnapshot(unit)
     if s and (now - s.t) < SNAP_TTL then return s.byName end
     local byName = {}
     for _, filter in ipairs({ "HELPFUL", "HARMFUL" }) do
+        local harmful = (filter == "HARMFUL")
         local i = 1
         while true do
-            -- Sirus client UnitAura layout: 1=name, 3=texture, 4=count.
-            local n, _, icon, count = UnitAura(unit, i, filter)
+            -- Sirus client UnitAura layout: 1=name, 3=texture, 4=count,
+            -- 5=dispelType, 7=expirationTime.
+            local n, _, icon, count, dispelType, _, expTime = UnitAura(unit, i, filter)
             if not n then break end
             if not byName[n] then
-                byName[n] = { tex = icon, count = count or 1 }
+                byName[n] = {
+                    tex = icon, count = count or 1,
+                    harmful = harmful, dispelType = dispelType, expTime = expTime,
+                }
             end
             i = i + 1
         end
@@ -238,16 +243,17 @@ function HBSD.ScanDispellables(unit)
     local can = HBSD.DispelableTypes()
     if not next(can) then return out, nil end
     local now = GetTime()
-    local i = 1
-    while true do
-        local name, _, tex, _, dispelType, _, expTime = UnitAura(unit, i, "HARMFUL")
-        if not name then break end
-        if dispelType and can[dispelType] then
-            local sec = expTime and math.floor(expTime - now) or -1
-            out[#out + 1] = { tex = tex, name = name, type = dispelType, sec = sec }
-            if not firstType then firstType = dispelType end
+    -- Read from the shared per-unit snapshot (one UnitAura scan per unit per
+    -- tick) instead of a second full scan. The snapshot is keyed by name, so the
+    -- dispellable list order is the aura-list order on first insert.
+    local byName = HBSD.AuraSnapshot(unit)
+    if not byName then return out, nil end
+    for name, e in pairs(byName) do
+        if e.harmful and e.dispelType and can[e.dispelType] then
+            local sec = e.expTime and math.floor(e.expTime - now) or -1
+            out[#out + 1] = { tex = e.tex, name = name, type = e.dispelType, sec = sec }
+            if not firstType then firstType = e.dispelType end
         end
-        i = i + 1
     end
     return out, firstType
 end
@@ -314,15 +320,13 @@ function HBSD.ScanHarmfulAuras(unit)
     local out = {}
     if not (unit and UnitExists(unit) and UnitAura) then return out end
     local now = GetTime()
-    local i = 1
-    while true do
-        local name, _, tex, count, _, _, expTime = UnitAura(unit, i, "HARMFUL")
-        if not name then break end
-        if tex and tex ~= "" then
-            local sec = expTime and math.floor(expTime - now) or -1
-            out[#out + 1] = { tex = tex, name = name, sec = sec, count = count or 1 }
+    local byName = HBSD.AuraSnapshot(unit)
+    if not byName then return out end
+    for name, e in pairs(byName) do
+        if e.harmful and e.tex and e.tex ~= "" then
+            local sec = e.expTime and math.floor(e.expTime - now) or -1
+            out[#out + 1] = { tex = e.tex, name = name, sec = sec, count = e.count or 1 }
         end
-        i = i + 1
     end
     return out
 end
@@ -333,21 +337,15 @@ end
 -- both, so for pet/vehicle tokens we mirror that. Harmful first (more urgent),
 -- then helpful, de-duplicated by name.
 function HBSD.ScanAllAuras(unit)
-    local out, seen = {}, {}
+    local out = {}
     if not (unit and UnitExists(unit) and UnitAura) then return out end
     local now = GetTime()
-    for f = 1, 2 do
-        local fType = (f == 1) and "HARMFUL" or "HELPFUL"
-        local i = 1
-        while true do
-            local name, _, tex, count, _, _, expTime = UnitAura(unit, i, fType)
-            if not name then break end
-            if tex and tex ~= "" and not seen[name] then
-                seen[name] = true
-                local sec = expTime and math.floor(expTime - now) or -1
-                out[#out + 1] = { tex = tex, name = name, sec = sec, count = count or 1 }
-            end
-            i = i + 1
+    local byName = HBSD.AuraSnapshot(unit)
+    if not byName then return out end
+    for name, e in pairs(byName) do
+        if e.tex and e.tex ~= "" then
+            local sec = e.expTime and math.floor(e.expTime - now) or -1
+            out[#out + 1] = { tex = e.tex, name = name, sec = sec, count = e.count or 1 }
         end
     end
     return out

@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v161-aura-snapshot-perf"
+HealBot_SecurePanel.VERSION = "v162-pet-gap-and-aura-scan-perf"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -436,9 +436,17 @@ local HBSD_FitName = HBSD.FitName
 -- more robust than recomputing GetCenter coordinates.
 local function SyncVisual(vb, secureBtn)
     if not secureBtn:IsShown() then vb:Hide(); return end
-    vb:ClearAllPoints()
-    vb:SetPoint("TOPLEFT", secureBtn, "TOPLEFT", 0, 0)
-    vb:SetPoint("BOTTOMRIGHT", secureBtn, "BOTTOMRIGHT", 0, 0)
+    -- Re-anchor the visual frame only when the secure button's geometry actually
+    -- changed. ClearAllPoints+SetPoint every tick forces the whole visual subtree
+    -- (health bar, mana bar, icon row) to re-layout 10x/sec per bar, which was a
+    -- measurable FPS cost in raids. Geometry only moves on relayout/drag/resize.
+    local l, r, t, b = secureBtn:GetLeft(), secureBtn:GetRight(), secureBtn:GetTop(), secureBtn:GetBottom()
+    if l and (vb._ancL ~= l or vb._ancR ~= r or vb._ancT ~= t or vb._ancB ~= b) then
+        vb._ancL, vb._ancR, vb._ancT, vb._ancB = l, r, t, b
+        vb:ClearAllPoints()
+        vb:SetPoint("TOPLEFT", secureBtn, "TOPLEFT", 0, 0)
+        vb:SetPoint("BOTTOMRIGHT", secureBtn, "BOTTOMRIGHT", 0, 0)
+    end
 
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit or not UnitExists(unit) then vb:Hide(); return end
@@ -1368,7 +1376,10 @@ function PositionTailAnchor(petCount, showTarget)
         local a = petAnchors[i]
         if a then
             if i <= (petCount or 0) then
-                if placedAny then yOff = yOff - d.h - (d.rspace + 2) end
+                -- Match the group grid's pitch exactly: the group header stacks
+                -- bars with yOffset = rspace, so the pet-to-pet gap must be just
+                -- rspace (NOT rspace+2) or 5 pets end up taller than 5 group bars.
+                if placedAny then yOff = yOff - d.h - d.rspace end
                 a:ClearAllPoints()
                 a:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, yOff)
                 placedAny = true
