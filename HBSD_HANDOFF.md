@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v160-strict-range-dim**, HEAD `c67e1cd`, clean working tree.
+> Current state: **v162-pet-gap-and-aura-scan-perf**, HEAD `728aa75`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -219,6 +219,8 @@ veh=true players.
 | `89ef8d4` | v158 | Dedup target vs pet cell with `UnitIsUnit` (GUID match missed for pet tokens) |
 | `c451e87` | v159 | (partial) restrict dim to group/pet units (superseded by v160) |
 | `c67e1cd` | v160 | Strict `HBSD.TargetInRange` (`IsSpellInRange` direct): dim only when castable-but-too-far (==0); nil (non-healable NPC) stays bright |
+| `fda58a8` | v161 | `HBSD.AuraSnapshot(unit)`: one `UnitAura` scan per unit per 0.1s; `AuraStacks`/`LiveAuraTex` read the cached name→{tex,count} lookup (was O(icons×auras)/tick) |
+| `728aa75` | v162 | Pet-column gap uses `d.rspace` (not `d.rspace+2`) to match group pitch; `AuraSnapshot` carries harmful/dispelType/expTime and the aura *scanners* read it too; `SyncVisual` caches secure-button geometry and re-anchors only on change |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
@@ -262,6 +264,22 @@ On 3.3.5 a DEAD player stops receiving other units' aura data, so `UnitAura`
 returns nothing and the live texture lookup fails -> timer/stack render but the
 icon blanks. `HBSD.LiveAuraTex` now caches each aura's texture by name while
 readable and reuses it when the live query fails.
+
+### FPS drop in raids / possession (v161 -> v162) - ADDRESSED
+The updater is throttled to 10Hz (`self.t < 0.1`), but per bar per tick the
+visual layer asked for *each icon's* texture AND stack count, and each lookup
+rescanned the unit's full aura list -> O(icons x auras) `UnitAura` calls/sec
+(100k+ in a raid). Fix: `HBSD.AuraSnapshot(unit)` does ONE `UnitAura` scan per
+unit per 0.1s and builds a name→{tex,count,harmful,dispelType,expTime} lookup.
+v161 pointed `AuraStacks`/`LiveAuraTex` at it; v162 also pointed the aura
+*scanners* (`ScanDispellables`/`ScanHarmfulAuras`/`ScanAllAuras`) at it, which
+removes the extra full scans (biggest win in the possession fight where many
+NPC tokens each get scanned). v162 also caches the secure button's geometry in
+`SyncVisual` and only re-anchors the visual frame when it actually moved, so
+the bar's visual subtree isn't re-laid-out 10x/sec.
+**If FPS still drops:** next candidates are the `guard` OnUpdate which calls
+`UpdateTooltip()` EVERY frame (unthrottled), `FitName`/`GetStringWidth` cost,
+and lowering the updater below 10Hz in large raids.
 
 ---
 
