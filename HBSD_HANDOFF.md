@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v163-dim-far-group-members**, HEAD `f05453e`, clean working tree.
+> Current state: **v164-possession-debuffs-on-players**, HEAD `a9e64e8`, clean working tree.
 > User communicates in **Russian**.
 
 ---
@@ -222,6 +222,7 @@ veh=true players.
 | `fda58a8` | v161 | `HBSD.AuraSnapshot(unit)`: one `UnitAura` scan per unit per 0.1s; `AuraStacks`/`LiveAuraTex` read the cached name→{tex,count} lookup (was O(icons×auras)/tick) |
 | `728aa75` | v162 | Pet-column gap uses `d.rspace` (not `d.rspace+2`) to match group pitch; `AuraSnapshot` carries harmful/dispelType/expTime and the aura *scanners* read it too; `SyncVisual` caches secure-button geometry and re-anchors only on change |
 | `f05453e` | v163 | `HBSD.ShouldDimUnit`: dim far GROUP members (3.3.5 `IsSpellInRange` returns `nil` for an unloaded/off-screen raid member, not `0`); nil dims only for `UnitInRaid`/`UnitInParty` units, non-group NPC targets stay bright |
+| `a9e64e8` | v164 | Possession debuffs: `ShouldShowBarIcons` now also allows vehicle/possessing-player units. Mini-game BUFFS are on the NPC token but DEBUFFS are on the player token; suppressing all player bars hid the debuffs. `SyncIcons` reads vehicle units via direct `ScanAllAuras`, so no stale-engine garbage |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
