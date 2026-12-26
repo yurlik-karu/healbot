@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v166-guard-tail-anchor-combat"
+HealBot_SecurePanel.VERSION = "v167-pet-aura-icon-fallback"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -339,6 +339,20 @@ local function DispelZoneWidth(vb, bheight, scale)
     return needed
 end
 
+-- Resolve an icon item's texture, falling back to HealBot's own cached icon by
+-- spell name when the direct UnitAura scan returned an empty texture. On this
+-- Sirus client some auras on an NPC/pet token report a blank icon (the aura
+-- exists -- timer/stacks render -- but the texture field is empty); HealBot's
+-- HealBot_Icon_Texture cache has the real path. Mirrors the standard player-HoT
+-- path's fallback so pet/NPC icons aren't blank.
+local function HBSD_IconTex(item)
+    local tex = item.tex
+    if (not tex or tex == "") and item.name and HealBot_Icon_Texture then
+        tex = HealBot_Icon_Texture(item.name)
+    end
+    return tex
+end
+
 local function RenderDispellables(vb)
     -- Same rationale as SyncIcons: during a possession mini-game, only the
     -- NPC/pet tokens carry real auras, so hide the dispellable row on player bars.
@@ -386,7 +400,7 @@ local function RenderDispellables(vb)
         local ic = GetVisualDispelIcon(vb, i)
         local item = (i <= visible) and list[i] or nil
         if item then
-            ic.tex:SetTexture(item.tex)
+            ic.tex:SetTexture(HBSD_IconTex(item))
             ic.tex:SetTexCoord(0, 1, 0, 1)
             ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
             ic.tex:ClearAllPoints()
@@ -715,7 +729,7 @@ local function LayoutIcons(vb, list, unit)
         local ic = GetVisualIcon(vb, i)
         local item = (i <= visible) and list[i] or nil
         if item then
-            ic.tex:SetTexture(item.tex)
+            ic.tex:SetTexture(HBSD_IconTex(item))
             ic.tex:SetTexCoord(0, 1, 0, 1)
             ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
             ic.tex:SetAlpha((HealBot_HoT_AlphaValue and HealBot_HoT_AlphaValue(item.sec)) or 1)
