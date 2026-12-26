@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v172-dead-dim-by-res-range"
+HealBot_SecurePanel.VERSION = "v173-enable-at-variables-loaded"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2824,9 +2824,40 @@ end)
 local spInit = CreateFrame("Frame")
 spInit.wait = nil
 spInit:RegisterEvent("VARIABLES_LOADED")
+spInit:RegisterEvent("PLAYER_ENTERING_WORLD")
+local function spTryAutoEnable()
+    -- Only auto-enable when the SecurePanel is wanted and HealBot is active.
+    local wantOn = (Healbot_Config_Skins and Healbot_Config_Skins.SecurePanelEnabled ~= 0)
+    local hbActive = not (HealBot_Config and HealBot_Config.DisableHealBot == 1)
+    if wantOn and hbActive and not enabled and HealBot_SecurePanel_Toggle then
+        HealBot_SecurePanel_Toggle()
+    end
+end
 spInit:SetScript("OnEvent", function(self, event)
     if event == "VARIABLES_LOADED" then
-        self.wait = 2.0
+        -- Enable SYNCHRONOUSLY, right now. At VARIABLES_LOADED the combat
+        -- lockdown is not yet engaged (this is the same moment HealBot binds
+        -- its own buttons), so our secure children can be created and given
+        -- their click attributes before any lockdown. On this client combat
+        -- persists across a relog, so if we wait (OnUpdate does not even fire
+        -- during the loading screen) the lockdown is already on by the time we
+        -- could act, and the enable would defer to end-of-combat -- which is
+        -- why the classic panel used to show on a combat-login. Enabling here
+        -- makes our panel appear immediately instead. HealBot_Loaded guards
+        -- against running before HealBot has built its config (our file loads
+        -- after HealBot.lua, and HealBot binds in this same event, so by the
+        -- time our handler runs the config is ready; if it somehow isn't, the
+        -- PLAYER_ENTERING_WORLD retry below catches it).
+        if HealBot_Loaded then
+            spTryAutoEnable()
+        else
+            self.wait = 0.5   -- HealBot not ready yet; short fallback
+        end
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        -- Safety net: if VARIABLES_LOADED ran before HealBot was ready, retry
+        -- once the world is up. If lockdown is on, Toggle queues via
+        -- pendingEnable and applies the instant combat ends.
+        if not enabled then spTryAutoEnable() end
     end
 end)
 spInit:SetScript("OnUpdate", function(self, elapsed)
@@ -2834,12 +2865,7 @@ spInit:SetScript("OnUpdate", function(self, elapsed)
     self.wait = self.wait - elapsed
     if self.wait > 0 then return end
     self.wait = nil
-    -- Only auto-enable when the SecurePanel is wanted and HealBot is active.
-    local wantOn = (Healbot_Config_Skins and Healbot_Config_Skins.SecurePanelEnabled ~= 0)
-    local hbActive = not (HealBot_Config and HealBot_Config.DisableHealBot == 1)
-    if wantOn and hbActive and not enabled and HealBot_SecurePanel_Toggle then
-        HealBot_SecurePanel_Toggle()
-    end
+    spTryAutoEnable()
 end)
 
 SLASH_HEALBOTSECPANEL1 = "/hbsec"
