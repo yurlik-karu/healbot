@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v168-permanent-aura-alpha"
+HealBot_SecurePanel.VERSION = "v169-pet-header-migration"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -33,22 +33,16 @@ local visual = nil        -- tainted container for the visual layer
 local handle = nil        -- movable drag grip (tainted) that repositions header
 local targetBtn = nil     -- standalone secure button bound to unit="target"
 local targetLabel = nil   -- tainted label above the target cell ("Моя цель")
--- Raid/party pets aren't in the raid roster, so SecureGroupHeader can't show
--- them. We add them as standalone secure buttons (like the target cell), shown
--- as a "Питомцы" block after the target. Bound out of combat (unit attr is
--- protected in combat), same lifecycle as the target cell.
-local PETPOOL = 20
-local petBtns = {}        -- pool of standalone pet secure buttons
-local petAnchors = {}     -- per-slot tainted positioning frames for the tail.
-                          -- Each pet button / the target button anchors to its OWN
-                          -- frame; PositionTailAnchor moves every frame each tick
-                          -- (moving a non-secure frame is never combat-protected),
-                          -- so the whole tail tracks the group grid and re-stacks
-                          -- without overlap even when the grid or pet count changes
-                          -- mid-fight (secure SetPoint between buttons is blocked).
-local targetAnchor = nil  -- tainted frame the target cell anchors to
-local petLabels = {}      -- label frame for the pets block (one, above first pet)
-local petsLabel = nil
+-- Pets: a TRUSTED Blizzard SecureGroupPetHeader (SecureRaidPetHeaderTemplate).
+-- Its secure update iterates the raid/party roster and shows one child per
+-- existing raidpetN/partypetN token, reflowing automatically on
+-- PARTY_MEMBERS_CHANGED -- even in combat. This replaces the old pool of
+-- standalone pet buttons anchored to tainted frames, which could NOT reflow in
+-- combat (moving them / SetAttribute was protected), leaving holes and missing
+-- bars when possession NPCs appeared or died mid-fight.
+local petHeader = nil     -- trusted SecureGroupPetHeader frame (owns the pet children)
+local petsLabel = nil     -- "Питомцы" label above the pet header
+local tailAnchor = nil    -- tainted frame the pet header anchors to (the tail column)
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
@@ -211,6 +205,15 @@ end
 local function GetVisualButton(i)
     if not visual.vb[i] then visual.vb[i] = MakeVisualButton(visual) end
     return visual.vb[i]
+end
+
+-- Visual buttons for the PET HEADER's children, in a pool separate from the
+-- group grid's visual.vb[1..MAX] so a pet bar never overwrites a group bar's
+-- visual. Indexed by the child's slot number (child1 -> petvb[1], ...).
+local function GetPetVisualButton(i)
+    if not visual.petvb then visual.petvb = {} end
+    if not visual.petvb[i] then visual.petvb[i] = MakeVisualButton(visual) end
+    return visual.petvb[i]
 end
 
 -- Forward declaration: defined after SyncVisual, called from within it.
@@ -1355,27 +1358,31 @@ end
 -- runs EVERY tick -- each tail button follows its own anchor, so the whole tail
 -- tracks the grid and re-stacks without overlap even when the grid or pet count
 -- changes mid-fight. Slots beyond the active tail are parked off-screen.
+-- Position the tail column (the trusted pet header + the target below it) in the
+-- column immediately to the right of the group grid, top-aligned with the first
+-- group bar. The pet header is anchored to the NON-secure tailAnchor frame and
+-- the target is anchored to the pet header's BOTTOM, both LIVE anchors set once
+-- out of combat -- so as the pet header reflows its children in combat the target
+-- follows automatically, with no protected call.
+--
+-- The group grid's width is fixed during combat (RebuildHeaders is out-of-combat
+-- only), so the tail's X never needs to move mid-fight; we still skip the
+-- protected ClearAllPoints/SetPoint on the anchored tailAnchor during lockdown
+-- (anchoring a secure frame to a frame protects it). Re-anchors the moment
+-- combat ends.
 function PositionTailAnchor(petCount, showTarget)
-    if not petAnchors[1] then return end
+    if not tailAnchor then return end
     if possessSwap then return end
-    -- The tail anchor frames are protected in combat: a secure pet/target button
-    -- is anchored to each one, and anchoring a secure frame to a frame makes that
-    -- frame protected too. So ClearAllPoints/SetPoint here errors in combat
-    -- ("...PetAnchor1:ClearAllPoints()"). The tail genuinely cannot move during
-    -- combat (a secure button's position is locked), so skip -- it stays at its
-    -- last out-of-combat position, which is exactly what happened before (minus
-    -- the per-tick error spam). Re-anchors the moment combat ends.
     if InCombatLockdown and InCombatLockdown() then return end
     local d = SkinDims()
-    local LABELH = 14
     local groups = {}
     for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
     if #groups == 0 then return end
     -- Anchor the tail to the FIRST header (a secure frame). Reading a secure
-    -- frame's geometry is allowed, and SetPoint on a NON-secure frame is never
-    -- protected -- so this runs every tick. Because the tail frames are anchored
-    -- to the header, they ride the panel when it's dragged (the header moves, the
-    -- anchors follow) without depending on absolute screen coordinates.
+    -- frame's geometry is allowed; SetPoint on the NON-secure tailAnchor is only
+    -- protected because the secure pet header is anchored to it, hence the
+    -- combat guard above. Because the tail rides the header, it follows the panel
+    -- when dragged without depending on absolute screen coordinates.
     local fh = groups[1]
     local gridLeft, gridRight
     for _, f in ipairs(groups) do
@@ -1400,130 +1407,17 @@ function PositionTailAnchor(petCount, showTarget)
         local ct, ht = c1:GetTop(), fh:GetTop()
         if ct and ht then firstBarDy = ct - ht end
     end
-    -- Lay the tail top-down, anchored to the header's TOPLEFT. Each later slot is
-    -- one bar-height + gap lower than the previous (the old chain SetPoint did this
-    -- implicitly via the previous button's BOTTOMLEFT).
-    local yOff = firstBarDy
-    local placedAny = false
-    for i = 1, PETPOOL do
-        local a = petAnchors[i]
-        if a then
-            if i <= (petCount or 0) then
-                -- Match the group grid's pitch exactly: the group header stacks
-                -- bars with yOffset = rspace, so the pet-to-pet gap must be just
-                -- rspace (NOT rspace+2) or 5 pets end up taller than 5 group bars.
-                if placedAny then yOff = yOff - d.h - d.rspace end
-                a:ClearAllPoints()
-                a:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, yOff)
-                placedAny = true
-            else
-                a:ClearAllPoints()
-                a:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
-            end
-        end
+    tailAnchor:ClearAllPoints()
+    tailAnchor:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, firstBarDy)
+    -- Re-anchor the target below the pet header. When pets are shown we leave a
+    -- label-height gap so the target's "Моя цель" label clears the last pet bar;
+    -- with no pets the target sits at the top of the tail (no gap needed). The
+    -- target is a secure button, so this runs only out of combat (guarded above).
+    if targetBtn then
+        local gap = (petCount and petCount > 0) and -(14 + 2) or 0
+        targetBtn:ClearAllPoints()
+        targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, gap)
     end
-    if targetAnchor then
-        if showTarget then
-            if placedAny then
-                yOff = yOff - d.h - (LABELH + 2)
-            else
-                yOff = firstBarDy
-            end
-            targetAnchor:ClearAllPoints()
-            targetAnchor:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, yOff)
-        else
-            targetAnchor:ClearAllPoints()
-            targetAnchor:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
-        end
-    end
-end
-
-function AnchorGridWithTail(groups, tail)
-    if not handle then return end
-    local d = SkinDims()
-    local groupsPerCol = math.max(1, d.cols)
-    local LABELH = 14
-    local colTop = {}
-    local colPrev = {}
-    local groupCols = 0
-    for k, f in ipairs(groups) do
-        if f then
-            local col = math.ceil(k / groupsPerCol)
-            local row = ((k - 1) % groupsPerCol) + 1
-            f:ClearAllPoints()
-            if col == 1 and row == 1 then
-                f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-            elseif row == 1 then
-                f:SetPoint("TOPLEFT", colTop[col - 1], "TOPLEFT", (d.w + d.cspace), 0)
-            else
-                f:SetPoint("TOPLEFT", colPrev[col], "BOTTOMLEFT", 0, -(LABELH + 2))
-            end
-            colTop[col] = colTop[col] or f
-            colPrev[col] = f
-            if col > groupCols then groupCols = col end
-        end
-    end
-    -- Tail column: to the right of the last group column, stacked top-down.
-    -- `tail` is a list of {f=frame, gap=space to leave ABOVE it}. A block with a
-    -- label above it needs LABELH of gap; a plain bar (e.g. a pet with no label)
-    -- only needs the row spacing -- otherwise pets get big empty gaps and the
-    -- target overlaps the first pet.
-    -- When there are NO group blocks (possession mini-game: the group header is
-    -- hidden and the NPC/pet buttons ARE the main grid), the tail becomes the
-    -- primary column. Stack it as a SINGLE vertical column below the handle --
-    -- wrapping horizontally by numcols makes the plate unreadable here, and the
-    -- NPC count is small, so one column is the predictable layout.
-    if #tail > 0 then
-        if not colTop[1] then
-            local prevTail = nil
-            for _, item in ipairs(tail) do
-                local f = item.f
-                if f then
-                    f:ClearAllPoints()
-                    if not prevTail then
-                        f:SetPoint("TOPLEFT", handle, "BOTTOMLEFT", 0, -(LABELH + 2))
-                    else
-                        f:SetPoint("TOPLEFT", prevTail, "BOTTOMLEFT", 0, -(item.gap or (d.rspace + 2)))
-                    end
-                    prevTail = f
-                end
-            end
-        else
-            -- Group grid present: (re)anchor each tail button to its OWN tainted
-            -- positioning frame; PositionTailAnchor moves every frame each tick so
-            -- the tail tracks the grid and re-stacks without overlap even when the
-            -- pet count changes in combat. This also restores the per-anchor setup
-            -- after a possession mini-game (whose branch chains the buttons elsewhere).
-            for _, item in ipairs(tail) do
-                local f = item.f
-                if f then
-                    f:ClearAllPoints()
-                    if f == targetBtn and targetAnchor then
-                        f:SetPoint("TOPLEFT", targetAnchor, "TOPLEFT", 0, 0)
-                    else
-                        for i = 1, PETPOOL do
-                            if f == petBtns[i] then
-                                f:SetPoint("TOPLEFT", petAnchors[i], "TOPLEFT", 0, 0)
-                                break
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
--- Anchor `frame` into the grid slot immediately AFTER the active group blocks
--- (so the target/focus cell appears as its own labelled block in the flow, like
--- the classic panel's "Моя цель"). Uses the same column math as
--- AnchorHeaderStack so it lands in the correct column/row. Returns the label
--- anchor point (the frame's TOPLEFT) so the caller can place a label above it.
-function AnchorAfterGrid(frame)
-    if not handle then return end
-    local groups, tail = {}, { frame }
-    for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
-    AnchorGridWithTail(groups, tail)
 end
 
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
@@ -1693,32 +1587,63 @@ local function CreateFrames()
     -- Target cell: the group header only manages raid/party units, so the
     -- target gets its own standalone secure button (same template HealBot's
     -- focus button uses). unit="target" is static, set once at creation. It is
-    -- anchored below the panel each tick (a separate "Цели" group comes later
-    -- once group headers are implemented).
-    -- Tainted positioning frames for the pets/target tail. Each tail button
-    -- anchors to its OWN frame (not to each other), and PositionTailAnchor moves
-    -- every frame each tick. Moving a NON-secure frame is never combat-protected,
-    -- so the whole tail follows the group grid's right edge and re-stacks without
-    -- overlap even when the grid or pet count changes mid-fight -- which the
-    -- secure SetPoint between buttons cannot do in combat. Invisible, mouse-off.
-    for i = 1, PETPOOL do
-        local a = CreateFrame("Frame", "HealBot_SecurePanelPetAnchor" .. i, UIParent)
-        a:SetFrameStrata("LOW"); a:SetFrameLevel(24)
-        a:SetWidth(1); a:SetHeight(1); a:EnableMouse(false)
-        a:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
-        petAnchors[i] = a
+    -- anchored below the pets header (see below).
+    -- ONE tainted positioning frame for the whole tail column. The trusted pet
+    -- header is anchored to it (set once, out of combat); PositionTailAnchor
+    -- moves this NON-secure frame every tick (moving a non-secure frame is never
+    -- combat-protected), so the pet header -- and the target anchored below it --
+    -- ride the group grid's right edge in combat without any protected call. The
+    -- pet header reflows its OWN children in combat (Blizzard's secure update).
+    tailAnchor = CreateFrame("Frame", "HealBot_SecurePanelTailAnchor", UIParent)
+    tailAnchor:SetFrameStrata("LOW"); tailAnchor:SetFrameLevel(24)
+    tailAnchor:SetWidth(1); tailAnchor:SetHeight(1); tailAnchor:EnableMouse(false)
+    tailAnchor:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
+
+    -- Pets: a TRUSTED Blizzard pet group header. Its secure update lists every
+    -- existing raidpetN/partypetN token and shows a child per token, reflowing on
+    -- PARTY_MEMBERS_CHANGED even in combat -- the correct fix for the old pool of
+    -- standalone pet buttons that could not move in combat (holes / missing bars
+    -- when possession NPCs appeared or died mid-fight). Children use the same
+    -- SecureUnitButtonTemplate as the group grid, so they get the same transparent
+    -- secure click surface; the tainted visual layer draws the bars over them.
+    petHeader = CreateFrame("Frame", "HealBot_SecurePanelPetHeader", UIParent, "SecureRaidPetHeaderTemplate")
+    petHeader:SetFrameStrata("LOW")
+    petHeader:SetFrameLevel(25)
+    petHeader:SetAttribute("template", "SecureUnitButtonTemplate")
+    petHeader:SetAttribute("templateType", "Button")
+    petHeader:SetAttribute("point", "TOP")
+    petHeader:SetAttribute("xOffset", 0)
+    petHeader:SetAttribute("yOffset", 0)
+    petHeader:SetAttribute("sortMethod", "INDEX")
+    petHeader:SetAttribute("maxColumns", 1)
+    petHeader:SetAttribute("unitsPerColumn", MAX)
+    petHeader:SetAttribute("columnAnchorPoint", "LEFT")
+    -- showRaid + showParty + showPlayer: in a raid it lists raidpet1..N (which
+    -- includes the player's own NPC token); in a party it lists partypet1..N plus
+    -- the player's own "pet" (start index 0 requires showPlayer).
+    petHeader:SetAttribute("showRaid", true)
+    petHeader:SetAttribute("showParty", true)
+    petHeader:SetAttribute("showPlayer", true)
+    petHeader:SetAttribute("showSolo", false)
+    -- Size each child from the live skin in a SECURE context (runs even in combat
+    -- for a token that appears mid-fight), same mechanism as the group headers.
+    petHeader.initialConfigFunction = function(child)
+        local dd = SkinDims()
+        child:SetWidth(dd.w)
+        child:SetHeight(dd.h)
     end
-    targetAnchor = CreateFrame("Frame", "HealBot_SecurePanelTargetAnchor", UIParent)
-    targetAnchor:SetFrameStrata("LOW"); targetAnchor:SetFrameLevel(24)
-    targetAnchor:SetWidth(1); targetAnchor:SetHeight(1); targetAnchor:EnableMouse(false)
-    targetAnchor:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -200, -200)
+    petHeader:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, 0)
+    petHeader:Hide()
+
     targetBtn = CreateFrame("Button", "HealBot_SecurePanelTargetBtn", UIParent, "SecureUnitButtonTemplate")
     targetBtn:SetFrameStrata("LOW")
     targetBtn:SetFrameLevel(25)
     targetBtn:SetAttribute("unit", "target")
     targetBtn:SetWidth(122)
     targetBtn:SetHeight(22)
-    targetBtn:SetPoint("TOPLEFT", targetAnchor, "TOPLEFT", 0, 0)
+    -- Anchor below the pet header so the target always sits under the pets column
+    -- and follows it as the pet header grows/shrinks in combat (live anchor).
+    targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, 0)
     -- Label above the target cell, shown only when a target cell is visible.
     targetLabel = CreateFrame("Frame", "HealBot_SecurePanelTargetLabel", UIParent)
     targetLabel:SetFrameStrata("LOW")
@@ -1736,20 +1661,6 @@ local function CreateFrames()
     -- toggled per tick, so target-cell visibility works even in combat.
     targetBtn:Show()
 
-    -- Pets: a pool of standalone secure buttons. Each is bound out of combat to
-    -- an existing pet unit token (own "pet", "partypetN", "raidpetN"); the unit
-    -- attribute is static per slot, so it keeps showing live HP in combat (like
-    -- the target cell). A single "Питомцы" label sits above the first pet.
-    for i = 1, PETPOOL do
-        local pb = CreateFrame("Button", "HealBot_SecurePanelPetBtn" .. i, UIParent, "SecureUnitButtonTemplate")
-        pb:SetFrameStrata("LOW")
-        pb:SetFrameLevel(25)
-        pb:SetWidth(122)
-        pb:SetHeight(22)
-        pb:SetPoint("TOPLEFT", petAnchors[i], "TOPLEFT", 0, 0)
-        pb:Hide()
-        petBtns[i] = pb
-    end
     petsLabel = CreateFrame("Frame", "HealBot_SecurePanelPetsLabel", UIParent)
     petsLabel:SetFrameStrata("LOW")
     petsLabel:SetFrameLevel(25)
@@ -1786,13 +1697,15 @@ local pendingFrames = 0
 -- CompactRaidFrame.
 local OUR_HDR_PREFIX = "HealBot_SecurePanelHeader"
 local TARGET_BTN_NAME = "HealBot_SecurePanelTargetBtn"
-local PET_BTN_PREFIX = "HealBot_SecurePanelPetBtn"
+-- The trusted pet header names its children "HealBot_SecurePanelPetHeaderUnitButton<N>".
+local PET_BTN_PREFIX = "HealBot_SecurePanelPetHeader"
 local function IsOurButton(f)
     if not (f and f.GetName) then return false end
     local n = f:GetName()
     if not n then return false end
     if n == TARGET_BTN_NAME then return true end
-    if strsub(n, 1, #PET_BTN_PREFIX) == PET_BTN_PREFIX then return true end
+    if strsub(n, 1, #PET_BTN_PREFIX) == PET_BTN_PREFIX
+        and string.find(n, "UnitButton", 1, true) ~= nil then return true end
     return strsub(n, 1, #OUR_HDR_PREFIX) == OUR_HDR_PREFIX
         and string.find(n, "UnitButton", 1, true) ~= nil
 end
@@ -1871,7 +1784,7 @@ local function PanelRect()
     end
     add(handle)
     for _, a in ipairs(activeHeaders) do add(a.h) end
-    for i = 1, PETPOOL do add(petBtns[i]) end
+    add(petHeader)
     add(targetBtn)
     return l, r, t, b
 end
@@ -2170,7 +2083,7 @@ local function UpdateTargetCell(dims, safe)
 end
 
 -- Collect the pet unit tokens to show: own pet, then party pets, then raid pets.
--- Only tokens that currently exist are returned. Capped at PETPOOL.
+-- Only tokens that currently exist are returned.
 -- Also caches the returned list in currentPetUnits so UpdateTargetCell can tell
 -- whether the current target is already shown as a pet bar (and hide the
 -- redundant standalone target cell in that case).
@@ -2209,56 +2122,49 @@ local function CollectPetUnits()
     return out
 end
 
--- Bind a pet button's unit attribute (protected; out of combat only). Re-binds
--- only when the token actually changed for that slot.
-local function BindPetUnit(btn, token)
-    if btn:GetAttribute("unit") ~= token then
-        btn:SetAttribute("unit", token)
-        btn.hbsp_bound = nil   -- force click rebind for the new unit
-    end
-end
-
--- Sync the pet cells. Binds + sizes + anchors out of combat; only the tainted
--- visual layer is toggled per tick so pets appear/disappear in combat too.
--- Returns the number of pet slots in use this tick.
-local lastPetSig = nil
+-- Sync the pet header. The trusted pet header lists the existing pet tokens and
+-- shows a child per token (reflowing in combat on its own); we only draw the
+-- tainted visual layer over each shown child and (out of combat) bind its clicks.
+-- Returns the number of pet bars shown this tick.
 local function UpdatePets(dims, safe)
-    local units = CollectPetUnits()
-    local n = math.min(#units, PETPOOL)
-    -- Re-bind (out of combat) whenever the roster of pet tokens changes.
-    local sig = table.concat(units, ",")
-    if safe and sig ~= lastPetSig then
-        lastPetSig = sig
-        for i = 1, PETPOOL do
-            local pb = petBtns[i]
-            if i <= n then
-                BindPetUnit(pb, units[i])
-                if pb:GetWidth() ~= dims.w or pb:GetHeight() ~= dims.h then
-                    pb:SetWidth(dims.w); pb:SetHeight(dims.h)
-                end
-                pb:Show()
-            elseif pb:GetAttribute("unit") then
-                pb:SetAttribute("unit", nil)
-                pb:Hide()
-            end
-        end
+    if not petHeader then return 0 end
+    -- Refresh the pet-token cache the target cell consults to hide a redundant
+    -- target that's already shown as a pet bar (the header itself decides which
+    -- children to show; this list is only for that dedup).
+    CollectPetUnits()
+    -- Gate the header on the PetHeals option / possession, like the classic panel.
+    -- The header is a secure frame, so Show/Hide is protected in combat; we only
+    -- toggle it out of combat. When gated off, the per-tick visual loop below
+    -- hides every pet visual so no stale bars linger during combat.
+    local cfg = Healbot_Config_Skins
+    local petHeals = cfg and cfg.PetHeals and cfg.PetHeals[cfg.Current_Skin] == 1
+    local want = (petHeals or HBSD_IsPossessing()) and not possessSwap
+    if safe then
+        if want and not petHeader:IsShown() then petHeader:Show()
+        elseif not want and petHeader:IsShown() then petHeader:Hide() end
     end
-    -- Visual layer: show/sync the first n pet buttons, hide the rest. Each pet
-    -- button owns its own visual object (like the target cell) so it never
-    -- collides with the group bars' visual.vb[1..MAX] slots.
-    for i = 1, PETPOOL do
-        local pb = petBtns[i]
-        if i <= n then
-            if not pb.hbsp_vb then pb.hbsp_vb = MakeVisualButton(visual) end
-            if safe then BindClicks(pb, 200 + i) end
-            SyncVisual(pb.hbsp_vb, pb)
+    local shown = want and petHeader:IsShown()
+    local n = 0
+    for i = 1, MAX do
+        local b = shown and petHeader:GetAttribute("child" .. i) or nil
+        if b and b:IsShown() then
+            n = n + 1
+            if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
+                b:SetWidth(dims.w); b:SetHeight(dims.h)
+            end
+            if safe then BindClicks(b, 200 + i); ApplyResBind(b) end
+            SyncVisual(GetPetVisualButton(i), b)
         else
-            if pb.hbsp_vb then pb.hbsp_vb:Hide() end
+            if visual.petvb and visual.petvb[i] then visual.petvb[i]:Hide() end
         end
     end
     if petsLabel then
-        if possessSwap or dims.showHeader ~= 1 then petsLabel:Hide()
-        elseif n > 0 then petsLabel:Show() else petsLabel:Hide() end
+        if not want or dims.showHeader ~= 1 or n == 0 then petsLabel:Hide()
+        else
+            petsLabel:Show()
+            petsLabel:ClearAllPoints()
+            petsLabel:SetPoint("BOTTOMLEFT", petHeader, "TOPLEFT", 0, 1)
+        end
     end
     return n
 end
@@ -2268,41 +2174,20 @@ end
 -- During a possession mini-game (possessSwap) the group headers are hidden and
 -- the NPC/pet buttons ARE the main grid, so no group blocks are passed and the
 -- tail lays out below the handle.
+-- Anchor the group headers into the grid. The pets column (trusted pet header)
+-- and the target cell ride their own live anchors to the grid's right edge,
+-- positioned by PositionTailAnchor every tick -- so this only lays out the group
+-- blocks and re-places the group labels. Runs out of combat only.
 local function AnchorFullGrid(showTarget, petCount)
-    local d = SkinDims()
-    local LABELH = 14
-    local groups, tail = {}, {}
+    local groups = {}
     if not possessSwap then
         for _, a in ipairs(activeHeaders) do groups[#groups + 1] = a.h end
     end
-    -- Pets first, then the target cell LAST. Keeping the target at the bottom
-    -- means its position doesn't shift when the pet count changes mid-fight
-    -- (the pets block grows/shrinks above it, but the target stays put relative
-    -- to the group grid's top). The first tail block needs room for its label.
-    for i = 1, petCount do
-        -- First pet needs room for the "Питомцы" label above it; the rest just
-        -- stack with the normal row spacing.
-        tail[#tail + 1] = { f = petBtns[i], gap = (i == 1) and (LABELH + 2) or (d.rspace + 2) }
-    end
-    if showTarget then
-        -- Target always last, with a label gap above it (its own "Моя цель").
-        tail[#tail + 1] = { f = targetBtn, gap = LABELH + 2 }
-    end
-    AnchorGridWithTail(groups, tail)
-    -- Labels follow their blocks.
+    AnchorGrid(groups)
     if not possessSwap then
         for _, a in ipairs(activeHeaders) do
             a.label:ClearAllPoints()
             a.label:SetPoint("BOTTOMLEFT", a.h, "TOPLEFT", 0, 1)
-        end
-    end
-    if petCount > 0 and petsLabel then
-        if possessSwap then
-            petsLabel:Hide()
-        else
-            petsLabel:Show()
-            petsLabel:ClearAllPoints()
-            petsLabel:SetPoint("BOTTOMLEFT", petBtns[1], "TOPLEFT", 0, 1)
         end
     end
     if showTarget and targetLabel then
@@ -2600,6 +2485,7 @@ local function EnablePanelNow()
     visual:Show()
     if handle then handle:Show() end
     if targetBtn then targetBtn:Show() end
+    if petHeader then petHeader:Show() end
     enabled = true
     if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
     DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
@@ -2607,7 +2493,8 @@ end
 
 local function DisablePanelNow()
     for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
-    for i = 1, PETPOOL do petBtns[i]:Hide(); if petBtns[i].hbsp_vb then petBtns[i].hbsp_vb:Hide() end end
+    if petHeader then petHeader:Hide() end
+    if visual and visual.petvb then for _, v in ipairs(visual.petvb) do v:Hide() end end
     if petsLabel then petsLabel:Hide() end
     visual:Hide()
     if handle then handle:Hide() end
@@ -2658,7 +2545,7 @@ function HealBot_SecurePanel_Diag()
         tostring(possessSwap), tostring(HBSD_IsPossessing()),
         tostring(InCombatLockdown and InCombatLockdown()),
         #activeHeaders, tostring(header:IsShown()),
-        (function() local n = 0; for i = 1, PETPOOL do if petBtns[i] and petBtns[i]:IsShown() then n = n + 1 end end return n end)()))
+        (function() local n = 0; if petHeader then for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end end return n end)()))
     -- Possession probe: dump what each unit token resolves to (name + HP), so
     -- we can tell whether the real controllable NPCs are partyN/raidN or the
     -- partypetN/raidpetN tokens during a possession mini-game.

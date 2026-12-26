@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v168-permanent-aura-alpha**, HEAD `dedaec3`, clean working tree.
+> Current state: **v169-pet-header-migration**, HEAD `f3b2b67` (v168 docs), clean tree before this commit.
 > User communicates in **Russian**.
 
 ---
@@ -227,6 +227,7 @@ veh=true players.
 | `10402fe` | v166 | Guard `PositionTailAnchor` with `InCombatLockdown()`. The `/hbsecdbg` log proved the Secure UI error names our OWN frame (`...PetAnchor1:ClearAllPoints()`): a secure button anchored to a frame makes that frame protected, so per-tick ClearAllPoints errors in combat. The tail was already frozen in combat (secure button position is locked), so this only removes the error spam |
 | `18983a2` | v167 | (Superseded by v168 as the real fix; harmless to keep) `HBSD_IconTex` falls back to `HealBot_Icon_Texture` for blank pet/NPC icons. The aura dump showed `hb=-` for ALL custom auras (HealBot knows none of them), so this fallback never fires for the mini-game auras -- kept only as a general safety net |
 | `dedaec3` | v168 | **Real fix for blank pet/NPC debuff icons.** `LayoutIcons` set icon alpha via `HealBot_HoT_AlphaValue(item.sec)`, which returns 0 for `sec<0`. HealBot uses `sec<0` = "expired HoT", but OUR direct scan uses it for "no expiration time" = a PERMANENT aura (the mini-game freeze `Примерзание`). So permanent debuffs rendered at alpha 0 (invisible icon, correctly no timer). Now apply the fade only in the 0..6s window; permanent auras stay full alpha |
+| (this) | v169 | **Pet column migrated to a trusted `SecureRaidPetHeaderTemplate` (the agreed XML/secure migration).** The old pets column was a pool of standalone `SecureUnitButtonTemplate` buttons each anchored to its own tainted frame; in combat you cannot move those frames or `SetAttribute("unit")` the buttons, so when possession NPCs appeared/died mid-fight the slots froze -> holes + missing bars. Replaced with Blizzard's own `SecureGroupPetHeader` (`SecureRaidPetHeaderTemplate`), whose secure update lists every existing `raidpetN`/`partypetN` token and reflows on `PARTY_MEMBERS_CHANGED` EVEN IN COMBAT. The header is anchored to a single tainted `tailAnchor` (set once out of combat) and the target to the header's BOTTOM via live anchors, so the whole tail tracks the grid with no protected calls. Removed `petBtns`/`petAnchors`/`PETPOOL`/`BindPetUnit`/`AnchorGridWithTail`/`AnchorAfterGrid`; `UpdatePets` now enumerates `petHeader:GetAttribute("childN")` and draws visuals from a separate `visual.petvb` pool. **Requires a full re-login (new frames), not just /reload.** |
 
 > NOTE: v138..v145 were each bumped/deployed/tested incrementally but committed
 > together as `8bd7a54` (the live game folder had been running stale code until
