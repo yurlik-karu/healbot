@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v167-pet-aura-icon-fallback"
+HealBot_SecurePanel.VERSION = "v168-permanent-aura-alpha"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -732,7 +732,17 @@ local function LayoutIcons(vb, list, unit)
             ic.tex:SetTexture(HBSD_IconTex(item))
             ic.tex:SetTexCoord(0, 1, 0, 1)
             ic.tex:SetWidth(iScale); ic.tex:SetHeight(iScale)
-            ic.tex:SetAlpha((HealBot_HoT_AlphaValue and HealBot_HoT_AlphaValue(item.sec)) or 1)
+            -- HealBot_HoT_AlphaValue fades a HoT as it nears expiry (sec 0..6)
+            -- but returns 0 for sec<0. In OUR direct scan sec<0 means "no
+            -- expiration time" (a PERMANENT aura, e.g. the mini-game's
+            -- Примерзание freeze), NOT expired -- so HealBot's fade made those
+            -- icons invisible (alpha 0, no timer either). Apply the fade only in
+            -- its intended 0..6 window; permanent auras stay full alpha.
+            local alpha = 1
+            if item.sec >= 0 and item.sec < 6 and HealBot_HoT_AlphaValue then
+                alpha = HealBot_HoT_AlphaValue(item.sec)
+            end
+            ic.tex:SetAlpha(alpha)
             local col = ((i - 1) % perRow)          -- 0-based column
             local row = math.floor((i - 1) / perRow) -- 0-based row index
             ic.tex:ClearAllPoints()
