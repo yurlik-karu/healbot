@@ -18,8 +18,9 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v173-enable-at-variables-loaded"
+HealBot_SecurePanel.VERSION = "v174-bind-at-enable"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
+HealBot_SecurePanel.TESTDIAG = true    -- TEMP: log login-event lockdown/roster/bind state
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP] loaded " .. HealBot_SecurePanel.VERSION .. "|r")
@@ -2508,6 +2509,43 @@ local classicHideCount = 0
 -- instant combat ends (PLAYER_REGEN_ENABLED, polled cheaply in the guard below).
 local pendingEnable = nil   -- nil = nothing pending; true = want ON; false = want OFF
 
+-- Bind every currently-shown secure child (group grid + pets + target) in one
+-- synchronous pass. Used by EnablePanelNow so the login-in-combat path applies
+-- its click attributes while the lockdown is still off (the updater's OnUpdate
+-- does not fire during the loading screen, so on a combat-login it would bind
+-- only after the lockdown is on -> SetAttribute blocked -> dead clicks).
+-- Idempotent: BindClicks caches per-unit, so the updater re-running it is a
+-- no-op. Safe to call whether or not the lockdown is on (SetAttribute just
+-- fails silently if it is, and the updater retries when it clears).
+local function BindAllVisible()
+    if InCombatLockdown and InCombatLockdown() then return 0, true end
+    local n = 0
+    local gidx = 0
+    for _, a in ipairs(activeHeaders) do
+        for i = 1, MAX do
+            local b = a.h:GetAttribute("child" .. i)
+            if b and b:IsShown() then
+                gidx = gidx + 1
+                BindClicks(b, gidx)
+                ApplyResBind(b)
+                n = n + 1
+            end
+        end
+    end
+    if petHeader then
+        for i = 1, MAX do
+            local b = petHeader:GetAttribute("child" .. i)
+            if b and b:IsShown() then
+                BindClicks(b, 200 + i)
+                ApplyResBind(b)
+                n = n + 1
+            end
+        end
+    end
+    if targetBtn then BindClicks(targetBtn, 60); ApplyResBind(targetBtn) end
+    return n, false
+end
+
 local function EnablePanelNow()
     CreateFrames()
     if not header then
@@ -2533,6 +2571,16 @@ local function EnablePanelNow()
     if targetBtn then targetBtn:Show() end
     if petHeader then petHeader:Show() end
     enabled = true
+    -- Bind the secure children SYNCHRONOUSLY, right now. Show() ran Blizzard's
+    -- OnShow -> SecureGroupHeader_Update, which created the children (if the
+    -- roster is populated). SetAttribute on those protected children is only
+    -- allowed while the lockdown is OFF, which is the case at VARIABLES_LOADED.
+    -- The UpdaterTick binds them via OnUpdate, but OnUpdate does not fire during
+    -- the loading screen, so on a login straight into combat the lockdown is
+    -- already on by the first tick and the binds are silently blocked (bars
+    -- appear but do nothing). Binding here closes that gap. Idempotent (BindClicks
+    -- caches per-unit), so the normal updater path is unaffected.
+    BindAllVisible()
     if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
     DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
 end
@@ -2823,8 +2871,11 @@ end)
 -- HealBot finishes its own init (it shows the classic panel during that event).
 local spInit = CreateFrame("Frame")
 spInit.wait = nil
+spInit.boundOnce = nil
 spInit:RegisterEvent("VARIABLES_LOADED")
 spInit:RegisterEvent("PLAYER_ENTERING_WORLD")
+spInit:RegisterEvent("RAID_ROSTER_UPDATE")
+spInit:RegisterEvent("PARTY_MEMBERS_CHANGED")
 local function spTryAutoEnable()
     -- Only auto-enable when the SecurePanel is wanted and HealBot is active.
     local wantOn = (Healbot_Config_Skins and Healbot_Config_Skins.SecurePanelEnabled ~= 0)
@@ -2846,18 +2897,35 @@ spInit:SetScript("OnEvent", function(self, event)
         -- makes our panel appear immediately instead. HealBot_Loaded guards
         -- against running before HealBot has built its config (our file loads
         -- after HealBot.lua, and HealBot binds in this same event, so by the
-        -- time our handler runs the config is ready; if it somehow isn't, the
-        -- PLAYER_ENTERING_WORLD retry below catches it).
+        -- time our handler runs the config is ready).
         if HealBot_Loaded then
             spTryAutoEnable()
         else
             self.wait = 0.5   -- HealBot not ready yet; short fallback
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
-        -- Safety net: if VARIABLES_LOADED ran before HealBot was ready, retry
-        -- once the world is up. If lockdown is on, Toggle queues via
-        -- pendingEnable and applies the instant combat ends.
+        -- Safety net: if VARIABLES_LOADED ran before HealBot was ready, retry.
         if not enabled then spTryAutoEnable() end
+    end
+    -- The raid/party roster is usually EMPTY at VARIABLES_LOADED, so the header
+    -- has no children to bind yet -- they appear when the roster arrives (this
+    -- event). Bind them here, synchronously, while the lockdown is still off.
+    -- The updater's OnUpdate would do this too, but OnUpdate does not fire
+    -- during the loading screen, so on a combat-login this event pass is the
+    -- ONLY chance to bind before the lockdown engages. self.boundOnce latches
+    -- the first successful (lockdown-off, children-found) pass so we stop
+    -- rebinding on every later roster change.
+    if enabled and not self.boundOnce then
+        local n, locked = BindAllVisible()
+        if (not locked) and n and n > 0 then self.boundOnce = true end
+        if HealBot_SecurePanel.TESTDIAG then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cffff8800[HBSP diag-login]|r %s lockdown=%s raid=%d party=%d bound=%d",
+                event, tostring(InCombatLockdown and InCombatLockdown()),
+                GetNumRaidMembers and GetNumRaidMembers() or -1,
+                GetNumPartyMembers and GetNumPartyMembers() or -1,
+                n or -1))
+        end
     end
 end)
 spInit:SetScript("OnUpdate", function(self, elapsed)
