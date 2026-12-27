@@ -2032,7 +2032,13 @@ function HealBot_Action_SetButtonAttrib(button,bbutton,bkey,status,j)
                 -- possession the NPC is the pet token, so map it via HBSD.DisplayUnit.
                 local tgt = button.unit
                 if HBSD and HBSD.DisplayUnit then tgt = HBSD.DisplayUnit(tgt) end
-                local mText = "/target "..tostring(tgt).."\n/click BonusActionButton"..slotNo
+                -- Restore the previous target right after the click: a targeted
+                -- cast locks its target at cast START, so /targetlasttarget (which
+                -- runs after /click has begun the cast) does NOT redirect the
+                -- in-progress heal -- it just puts your real target back, so the
+                -- bind feels like a hover-heal instead of permanently stealing your
+                -- target. If there was no prior target this simply clears it.
+                local mText = "/target "..tostring(tgt).."\n/click BonusActionButton"..slotNo.."\n/targetlasttarget"
                 button:SetAttribute(HB_prefix.."helpbutton"..j, nil);
                 button:SetAttribute(HB_prefix.."type"..j, "macro");
                 button:SetAttribute(HB_prefix.."macrotext"..j, mText);
