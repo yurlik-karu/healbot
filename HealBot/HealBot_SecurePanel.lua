@@ -3141,19 +3141,26 @@ SlashCmdList["HBSECACT"] = function(msg)
         rebindCountdown = 5
         BindAllVisible()
     end
-    -- Confirmation: read back the effective ALT+LMB bind on the first shown group
-    -- child so we KNOW whether the action attributes actually got written (a
-    -- combat lockdown would have silently skipped the rebind). Prints the plain
-    -- path (alt-type1/alt-action1) AND the help path Blizzard uses on friendly
-    -- units (alt-type-heal1/alt-action-heal1).
+    -- Confirmation: read back the effective ALT binds on the first shown group
+    -- child so we KNOW whether the action attributes actually got written for
+    -- EVERY slot (a combat lockdown would have silently skipped the rebind).
+    -- For a friendly unit Blizzard remaps button N -> helpbutton N ("healN") and
+    -- reads alt-type-healN/alt-action-healN, so the HELP path is the one that
+    -- fires on a heal click; the plain alt-typeN is HealBot's own bind.
     for _, a in ipairs(activeHeaders) do
         local b = a.h:GetAttribute("child1")
         if b and b:IsShown() and b.GetAttribute then
+            local ntest = HealBot_SecurePanel.ACTIONTEST or 0
             DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                "|cffff8800[HBSP act-test]|r child1 unit=%s | plain type=%s action=%s | help type=%s action=%s",
-                tostring(SecureButton_GetUnit(b)),
-                tostring(b:GetAttribute("alt-type1")), tostring(b:GetAttribute("alt-action1")),
-                tostring(b:GetAttribute("alt-type-heal1")), tostring(b:GetAttribute("alt-action-heal1"))))
+                "|cffff8800[HBSP act-test]|r child1 unit=%s ntest=%d offset=%d",
+                tostring(SecureButton_GetUnit(b)), ntest, (GetBonusBarOffset and GetBonusBarOffset()) or 0))
+            for i = 1, math.max(ntest, 1) do
+                DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                    "    ALT-btn%d: help type=%s action=%s | plain type=%s action=%s",
+                    i,
+                    tostring(b:GetAttribute("alt-type-heal" .. i)), tostring(b:GetAttribute("alt-action-heal" .. i)),
+                    tostring(b:GetAttribute("alt-type" .. i)), tostring(b:GetAttribute("alt-action" .. i))))
+            end
             break
         end
     end
