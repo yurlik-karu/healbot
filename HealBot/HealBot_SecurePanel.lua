@@ -268,9 +268,16 @@ end
 
 -- Place one overlay button over a secure child and (re)bind it to that child's
 -- CURRENT unit. Runs every tick, in combat too. Positioning follows the child's
--- live geometry (the header reflows it for free); the bind is refreshed whenever
--- the underlying unit token changes, which is precisely the reflow case the
--- protected child could not handle on its own.
+-- live geometry; the bind is refreshed whenever the underlying unit token
+-- changes, which is precisely the reflow case the protected child could not
+-- handle on its own.
+--
+-- IMPORTANT: the overlay is NEVER anchored to the secure child. Anchoring a
+-- SecureUnitButtonTemplate frame to a protected frame is itself a secure
+-- violation in combat (that is what triggered the "HealBot blocked" lockdown).
+-- Instead we read the child's screen rect (GetLeft/Right/Top/Bottom -- reading
+-- geometry is always allowed) and anchor the overlay to UIParent with absolute
+-- offsets, so the overlay stays a plain tainted frame positioned by tainted code.
 local function SyncOverlay(ov, child, index)
     if not (child and child:IsShown()) then ov:Hide(); return end
     local l, r, t, b = child:GetLeft(), child:GetRight(), child:GetTop(), child:GetBottom()
@@ -278,8 +285,8 @@ local function SyncOverlay(ov, child, index)
     if ov._ancL ~= l or ov._ancR ~= r or ov._ancT ~= t or ov._ancB ~= b then
         ov._ancL, ov._ancR, ov._ancT, ov._ancB = l, r, t, b
         ov:ClearAllPoints()
-        ov:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
-        ov:SetPoint("BOTTOMRIGHT", child, "BOTTOMRIGHT", 0, 0)
+        ov:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", l, b)
+        ov:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", r, t)
     end
     ov:Show()
     -- Mirror the child's CURRENT unit onto the overlay. BindClicks reads the unit
