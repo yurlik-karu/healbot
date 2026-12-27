@@ -18,9 +18,8 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v174-bind-at-enable"
+HealBot_SecurePanel.VERSION = "v175-remove-login-diag"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
-HealBot_SecurePanel.TESTDIAG = true    -- TEMP: log login-event lockdown/roster/bind state
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP] loaded " .. HealBot_SecurePanel.VERSION .. "|r")
@@ -2918,14 +2917,6 @@ spInit:SetScript("OnEvent", function(self, event)
     if enabled and not self.boundOnce then
         local n, locked = BindAllVisible()
         if (not locked) and n and n > 0 then self.boundOnce = true end
-        if HealBot_SecurePanel.TESTDIAG then
-            DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                "|cffff8800[HBSP diag-login]|r %s lockdown=%s raid=%d party=%d bound=%d",
-                event, tostring(InCombatLockdown and InCombatLockdown()),
-                GetNumRaidMembers and GetNumRaidMembers() or -1,
-                GetNumPartyMembers and GetNumPartyMembers() or -1,
-                n or -1))
-        end
     end
 end)
 spInit:SetScript("OnUpdate", function(self, elapsed)
