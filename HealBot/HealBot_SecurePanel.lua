@@ -3117,4 +3117,20 @@ SlashCmdList["HBSECACT"] = function(msg)
         rebindCountdown = 5
         BindAllVisible()
     end
+    -- Confirmation: read back the effective ALT+LMB bind on the first shown group
+    -- child so we KNOW whether the action attributes actually got written (a
+    -- combat lockdown would have silently skipped the rebind). Prints the plain
+    -- path (alt-type1/alt-action1) AND the help path Blizzard uses on friendly
+    -- units (alt-type-heal1/alt-action-heal1).
+    for _, a in ipairs(activeHeaders) do
+        local b = a.h:GetAttribute("child1")
+        if b and b:IsShown() and b.GetAttribute then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cffff8800[HBSP act-test]|r child1 unit=%s | plain type=%s action=%s | help type=%s action=%s",
+                tostring(SecureButton_GetUnit(b)),
+                tostring(b:GetAttribute("alt-type1")), tostring(b:GetAttribute("alt-action1")),
+                tostring(b:GetAttribute("alt-type-heal1")), tostring(b:GetAttribute("alt-action-heal1"))))
+            break
+        end
+    end
 end
