@@ -2829,9 +2829,14 @@ function HealBot_SecurePanel_Diag()
             local l, r, t, bo = b:GetLeft(), b:GetRight(), b:GetTop(), b:GetBottom()
             if l and mx >= l and mx <= r and my >= bo and my <= t then over = " <MOUSE-HERE>" end
         end
+        local geo = "?"
+        if b.GetLeft then
+            local gl, gt, gw, gh = b:GetLeft(), b:GetTop(), b:GetWidth(), b:GetHeight()
+            if gl then geo = string.format("L=%.0f T=%.0f W=%.0f H=%.0f", gl, gt, gw, gh) end
+        end
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "  %s unit=%s shown=%s%s | disp=%s | bound=%s res=%s",
-            tag, tostring(u), tostring(dispName), over, tostring(disp),
+            "  %s unit=%s shown=%s%s | disp=%s | %s | bound=%s res=%s",
+            tag, tostring(u), tostring(dispName), over, tostring(disp), geo,
             tostring(b.hbsp_bound), tostring(b.hbsp_resbound)))
         -- Dump the EFFECTIVE bind for every modifier x mouse-button combo that
         -- is actually set. Blizzard resolves a friendly click through the HELP
