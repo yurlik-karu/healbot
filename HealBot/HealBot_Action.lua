@@ -2019,35 +2019,28 @@ function HealBot_Action_SetButtonAttrib(button,bbutton,bkey,status,j)
         if strsub(sName,1,5)=="@slot" then
             local slotNo = tonumber(strsub(sName,6))
             if slotNo then
-                local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
-                local abs = slotNo + (5 + off) * 12
-                -- Prefer the SPELL path: this client's UseAction ignores the unit
-                -- (its 2nd arg is a boolean mouseover flag, not a unit), so a
-                -- type=action bind self-casts. A type=spell bind goes through
-                -- CastSpellByName(name, unit) which honors the clicked bar's unit
-                -- -- exactly how the NPC's own L/R/M heals work on hover. Resolve
-                -- the bonus slot's spell name (SecurePanel tooltip probe, cached).
-                local resolver = HealBot_SecurePanel and HealBot_SecurePanel.BonusSlotSpell
-                local spName = resolver and resolver(slotNo)
-                if spName then
-                    button:SetAttribute(HB_prefix.."type"..j, "spell");
-                    button:SetAttribute(HB_prefix.."spell"..j, spName);
-                    button:SetAttribute(HB_prefix.."action"..j, nil);
-                    button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
-                    button:SetAttribute(HB_prefix.."type-heal"..j, "spell");
-                    button:SetAttribute(HB_prefix.."spell-heal"..j, spName);
-                    button:SetAttribute(HB_prefix.."action-heal"..j, nil);
-                else
-                    -- Fallback: no resolvable name (e.g. resolver not loaded yet) ->
-                    -- the old type=action path (casts on mouseover/self).
-                    button:SetAttribute(HB_prefix.."type"..j, "action");
-                    button:SetAttribute(HB_prefix.."action"..j, abs);
-                    button:SetAttribute(HB_prefix.."spell"..j, nil);
-                    button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
-                    button:SetAttribute(HB_prefix.."type-heal"..j, "action");
-                    button:SetAttribute(HB_prefix.."action-heal"..j, abs);
-                    button:SetAttribute(HB_prefix.."spell-heal"..j, nil);
-                end
+                -- Fire the NPC's BONUS action-bar slot N on the bar's unit. The
+                -- spell-name path (CastSpellByName) only works for spells the
+                -- PLAYER knows (Earth Shield did); the NPC's own heals (Lesser
+                -- Healing Wave / Chain Heal / Hex) are NOT in the player's book ->
+                -- "Вы пока не можете этого сделать". And UseAction can't be aimed
+                -- (its 2nd arg is a boolean mouseover flag, and this client has no
+                -- SetMouseoverUnit). So target the bar's NPC then CLICK the bonus
+                -- action button: an action button casts on the current target, so
+                -- /target <unit> + /click BonusActionButtonN casts slot N on that
+                -- NPC. button.unit is the raw raidN/player token; during a
+                -- possession the NPC is the pet token, so map it via HBSD.DisplayUnit.
+                local tgt = button.unit
+                if HBSD and HBSD.DisplayUnit then tgt = HBSD.DisplayUnit(tgt) end
+                local mText = "/target "..tostring(tgt).."\n/click BonusActionButton"..slotNo
+                button:SetAttribute(HB_prefix.."helpbutton"..j, nil);
+                button:SetAttribute(HB_prefix.."type"..j, "macro");
+                button:SetAttribute(HB_prefix.."macrotext"..j, mText);
+                button:SetAttribute(HB_prefix.."spell"..j, nil);
+                button:SetAttribute(HB_prefix.."action"..j, nil);
+                button:SetAttribute(HB_prefix.."type-heal"..j, nil);
+                button:SetAttribute(HB_prefix.."spell-heal"..j, nil);
+                button:SetAttribute(HB_prefix.."action-heal"..j, nil);
                 hbAttribsMinReset[button.id..HB_prefix..status..j]=true
             else
                 button:SetAttribute(HB_prefix.."helpbutton"..j, nil);
