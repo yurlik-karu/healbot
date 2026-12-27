@@ -2436,11 +2436,28 @@ local function UpdaterTick(self, elapsed)
     local inRaid = (UnitInRaid and UnitInRaid("player")) or 0
     local _cfg = Healbot_Config_Skins
     local _showHdr = (_cfg and _cfg.ShowHeader and _cfg.ShowHeader[_cfg.Current_Skin]) or 0
-    local groupSig = table.concat({ numRaid, numParty, inRaid, _showHdr }, "/")
+    -- Count the raid tokens that actually exist. In a pseudo-raid (BG / arena /
+    -- minigame) GetNumRaidMembers() and UnitInRaid("player") can under-report --
+    -- the player is a raidN token the Blizzard header shows, yet UnitInRaid
+    -- returns 0 because it is not a real raid. Counting UnitExists("raidN")
+    -- matches exactly the set the secure header iterates and lays out, so the
+    -- flat grid's capacity (maxColumns x unitsPerColumn) is sized for every bar
+    -- the header will actually display (otherwise the last token overflows the
+    -- grid and silently drops off -- e.g. the player's own raid5 vanishing).
+    local raidTokens = 0
+    if GetNumRaidMembers and numRaid > 0 then
+        for i = 1, MAX do
+            if UnitExists and UnitExists("raid" .. i) then raidTokens = raidTokens + 1 end
+        end
+    end
+    local groupSig = table.concat({ numRaid, raidTokens, numParty, inRaid, _showHdr }, "/")
     -- Actual number of units the header should display (raid members, or party
     -- members + self). Used for column balancing below; we must NOT derive it
     -- from shownCount, which is itself capped by unitsPerColumn (deadlock).
-    local groupSize = (inRaid > 0) and numRaid or (numParty + 1)
+    local groupSize
+    if raidTokens > 0 then groupSize = raidTokens
+    elseif inRaid > 0 then groupSize = numRaid
+    else groupSize = numParty + 1 end
     if groupSig ~= lastGroupSig then
         lastGroupSig = groupSig
         if safe then
