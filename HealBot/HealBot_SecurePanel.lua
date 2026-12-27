@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v176-tainted-overlay-pool"
+HealBot_SecurePanel.VERSION = "v182-compact-diag"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2786,60 +2786,19 @@ end
 
 function HealBot_SecurePanel_Diag()
     if not header then DEFAULT_CHAT_FRAME:AddMessage("[HBSP] no header (turn on with /hbsec)") return end
-    -- Possession swap state: the ground truth for why the layout is what it is.
+    -- Compact BIND diagnostic only. For every shown group/pet/target bar: the
+    -- live unit Blizzard resolved, the unit our visual DISPLAYS, the bar's screen
+    -- geometry, and the EFFECTIVE bind for every modifier x mouse-button combo
+    -- that is actually set (following the help/heal path Blizzard uses on a
+    -- friendly click). When a bind "goes to the wrong person", run /hbsecdbg and
+    -- compare the bar's unit vs the spell it fires. The old possession/aura dump
+    -- was removed -- it flooded chat and the icon issue it diagnosed is fixed.
     DEFAULT_CHAT_FRAME:AddMessage(string.format(
-        "|cffff8800[HBSP swap]|r possessSwap=%s possessing=%s inCombat=%s headers=%d hdrShown=%s pets=%d",
-        tostring(possessSwap), tostring(HBSD_IsPossessing()),
+        "|cffff8800[HBSP swap]|r possess=%s combat=%s headers=%d hdrShown=%s pets=%d",
+        tostring(HBSD_IsPossessing()),
         tostring(InCombatLockdown and InCombatLockdown()),
         #activeHeaders, tostring(header:IsShown()),
         (function() local n = 0; if petHeader then for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end end return n end)()))
-    -- Possession probe: dump what each unit token resolves to (name + HP), so
-    -- we can tell whether the real controllable NPCs are partyN/raidN or the
-    -- partypetN/raidpetN tokens during a possession mini-game.
-    if HBSD_IsPossessing() then
-        DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP possession probe]|r")
-        local function probe(u)
-            if not (UnitExists and UnitExists(u)) then return end
-            local hp, maxhp = (UnitHealth and UnitHealth(u)) or -1, (UnitHealthMax and UnitHealthMax(u)) or -1
-            local veh = "?"
-            if UnitHasVehicleUI then
-                local ok, v = pcall(UnitHasVehicleUI, u)
-                veh = ok and tostring(v) or "err"
-            end
-            DEFAULT_CHAT_FRAME:AddMessage(string.format("  %-12s name=%s hp=%s/%s veh=%s",
-                u, tostring(UnitName and UnitName(u)), tostring(hp), tostring(maxhp), veh))
-            -- Dump the unit's auras so we can see WHERE the mini-game debuff
-            -- actually lives (player token vs NPC token) instead of guessing.
-            if UnitAura then
-                for _, flt in ipairs({ "HELPFUL", "HARMFUL" }) do
-                    local i = 1
-                    while true do
-                        local n, _, icon = UnitAura(u, i, flt)
-                        if not n then break end
-                        -- Dump the texture too: distinguishes "UnitAura returns a
-                        -- blank icon" from "icon exists but our render drops it",
-                        -- and shows whether HealBot's cache knows the spell.
-                        local hb = (HealBot_Icon_Texture and HealBot_Icon_Texture(n)) or "-"
-                        DEFAULT_CHAT_FRAME:AddMessage(string.format("      %s #%d %s | tex=%s | hb=%s",
-                            flt, i, n,
-                            (icon and icon ~= "") and (icon:match("[^\\/]+$") or icon) or "EMPTY",
-                            (hb ~= "-" and hb ~= "") and (hb:match("[^\\/]+$") or hb) or "-"))
-                        i = i + 1
-                    end
-                end
-            end
-        end
-        probe("player"); probe("pet")
-        local np = GetNumPartyMembers and GetNumPartyMembers() or 0
-        for i = 1, np do probe("party" .. i); probe("partypet" .. i) end
-        local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
-        for i = 1, nr do probe("raid" .. i); probe("raidpet" .. i) end
-    end
-    -- BIND-DESYNC PROBE: for every shown group/pet bar, dump the child's actual
-    -- unit, the name the bar DISPLAYS, and the raw click attributes for the
-    -- common combos. When a bind "goes to the wrong person", run /hbsecdbg while
-    -- hovering that bar and compare: does the shown name match the unit the bind
-    -- resolves to? This is the ground truth that ends the guessing.
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP bind probe]|r (hover the broken bar, then read its line)")
     local HB_PREFIXES = { "", "shift-", "ctrl-", "alt-", "alt-shift-", "ctrl-shift-" }
     local HB_BTNNAME = { "L", "R", "M", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13", "B14", "B15" }
@@ -2848,7 +2807,6 @@ function HealBot_SecurePanel_Diag()
         local u = SecureButton_GetUnit(b)
         local disp = vb and vb._unit or "?"
         local dispName = (u and UnitName and UnitName(u)) or "?"
-        -- Is the mouse (a click here) actually over THIS child's rect?
         local over = ""
         if mx and b.GetLeft then
             local l, r, t, bo = b:GetLeft(), b:GetRight(), b:GetTop(), b:GetBottom()
@@ -2863,18 +2821,13 @@ function HealBot_SecurePanel_Diag()
             "  %s unit=%s shown=%s%s | disp=%s | %s | bound=%s res=%s",
             tag, tostring(u), tostring(dispName), over, tostring(disp), geo,
             tostring(b.hbsp_bound), tostring(b.hbsp_resbound)))
-        -- Dump the EFFECTIVE bind for every modifier x mouse-button combo that
-        -- is actually set. Blizzard resolves a friendly click through the HELP
-        -- path (helpbutton<j>=heal<j> -> type-heal<j>/spell-heal<j>), so follow
-        -- it; otherwise use the plain type<j>/spell<j>/macrotext<j>.
         local function at(a) return b:GetAttribute(a) end
         for _, pre in ipairs(HB_PREFIXES) do
             for j = 1, 15 do
                 local t, sp, mt
                 local hb = at(pre .. "helpbutton" .. j)
                 if hb and hb ~= "" then
-                    -- help path: Blizzard looks up type-<hb>/spell-<hb>
-                    local hp = strsub(hb, 1, #hb - 1) -- "heal1" -> "heal"
+                    local hp = strsub(hb, 1, #hb - 1)
                     t = at(pre .. "type-" .. hp) or at(pre .. "type" .. j)
                     sp = at(pre .. "spell-" .. hp) or at(pre .. "spell" .. j)
                     mt = at(pre .. "macrotext-" .. hp) or at(pre .. "macrotext" .. j)
@@ -2912,155 +2865,6 @@ function HealBot_SecurePanel_Diag()
             end
         end
         if targetBtn and targetBtn:IsShown() then dumpBar("tgt", targetBtn, visual and visual.targetVB, mx, my) end
-    end
-    -- Resolve the live focus NOW so lastFocusUnit/enterCount below reflect the
-    -- exact frame under the cursor at diag time (not the last OnUpdate tick).
-    UpdateTooltip()
-    local hx, hy = header:GetCenter()
-    local p1 = header:GetPoint()
-    DEFAULT_CHAT_FRAME:AddMessage(string.format(
-        "|cffff8800[HBSP diag]|r hdr vis=%s lvl=%s center=(%s,%s) size=(%sx%s) point=%s",
-        tostring(header:IsVisible()), tostring(header:GetFrameLevel()),
-        tostring(hx and math.floor(hx)), tostring(hy and math.floor(hy)),
-        tostring(math.floor(header:GetWidth())), tostring(math.floor(header:GetHeight())),
-        tostring(p1)))
-    local hdrDesc = {}
-    for _, a in ipairs(activeHeaders) do
-        hdrDesc[#hdrDesc + 1] = string.format("%s(%s)", tostring(a.entry.kind == "raid" and a.entry.filter or a.entry.kind), tostring(a.count or "?"))
-    end
-    DEFAULT_CHAT_FRAME:AddMessage(string.format("  headers=%d active=[%s]", #activeHeaders, table.concat(hdrDesc, " ")))
-    local found = 0
-    for i = 1, MAX do
-        local b = header:GetAttribute("child" .. i)
-        if b then
-            found = found + 1
-            if i <= 3 then
-                local cx, cy = b:GetCenter()
-                local vb = visual and visual.vb[i]
-                local u = SecureButton_GetUnit(b)
-                DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                    "  child%d shown=%s unit=%s center=(%s,%s) size=(%sx%s) | mbShown=%s _manaH=%s",
-                    i, tostring(b:IsShown()), tostring(u),
-                    tostring(cx and math.floor(cx)), tostring(cy and math.floor(cy)),
-                    tostring(math.floor(b:GetWidth())), tostring(math.floor(b:GetHeight())),
-                    tostring(vb and vb.mb and vb.mb:IsShown()),
-                    tostring(vb and vb._manaH)))
-            end
-        end
-    end
-    DEFAULT_CHAT_FRAME:AddMessage("  children found = " .. found)
-    -- Range diagnostic: which heal spell we range-check with, and the raw
-    -- HealBot_UnitInRange result for the first few units (1=in,0=out,-1=hidden).
-    local rsp = HBSD_RangeSpell()
-    local rline = "  range spell=" .. tostring(rsp)
-    for i = 1, 3 do
-        local b = header:GetAttribute("child" .. i)
-        if b then
-            local u = SecureButton_GetUnit(b)
-            local val
-            if rsp and HealBot_UnitInRange then
-                local ok, v = pcall(HealBot_UnitInRange, rsp, u)
-                val = ok and tostring(v) or "err"
-            else val = "n/a" end
-            rline = rline .. string.format(" [%s:%s]", tostring(u), val)
-        end
-    end
-    DEFAULT_CHAT_FRAME:AddMessage(rline)
-    DEFAULT_CHAT_FRAME:AddMessage("  res spell=" .. tostring(HBSD_ResSpell()) .. "  last res cast seen: " .. tostring(lastResCast))
-    -- Exact computed layout + actual header attributes + measured pitch, so the
-    -- spacing can be compared against HealBot's own values numerically.
-    local d = SkinDims()
-    DEFAULT_CHAT_FRAME:AddMessage(string.format(
-        "  dims w=%s h=%s cols=%s cspace=%s rspace=%s add=%s (pitch=%s)",
-        tostring(d.w), tostring(d.h), tostring(d.cols), tostring(d.cspace),
-        tostring(d.rspace), tostring(d.add), tostring(d.h + d.rspace + d.add)))
-    DEFAULT_CHAT_FRAME:AddMessage(string.format(
-        "  attrs maxCols=%s upc=%s yOffset=%s colSpacing=%s",
-        tostring(header:GetAttribute("maxColumns")),
-        tostring(header:GetAttribute("unitsPerColumn")),
-        tostring(header:GetAttribute("yOffset")),
-        tostring(header:GetAttribute("columnSpacing"))))
-    local c1 = header:GetAttribute("child1")
-    local c2 = header:GetAttribute("child2")
-    if c1 and c2 and c1:GetCenter() and c2:GetCenter() then
-        local _, y1 = c1:GetCenter()
-        local _, y2 = c2:GetCenter()
-        DEFAULT_CHAT_FRAME:AddMessage("  measured row pitch (c1->c2) = " .. tostring(math.floor(math.abs(y1 - y2))))
-    end
-    if visual and visual.vb then
-        local v = visual.vb[1]
-        DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "  vb1 exists=%s shown=%s strata=%s lvl=%s",
-            tostring(v ~= nil), tostring(v and v:IsShown()),
-            tostring(visual:GetFrameStrata()), tostring(visual:GetFrameLevel())))
-    end
-    local mf = MouseFocus_GetMouseFocus and MouseFocus_GetMouseFocus() or GetMouseFocus()
-    local mfName = "nil"
-    if mf then
-        local n = mf.GetName and mf:GetName()
-        mfName = (n and n ~= "" and n) or (mf:GetParent() and mf:GetParent():GetName()) or "?"
-    end
-    DEFAULT_CHAT_FRAME:AddMessage("  focus(now)=" .. tostring(mfName))
-    DEFAULT_CHAT_FRAME:AddMessage("  lastFocus=" .. tostring(lastFocusName) .. "  lastFocusUnit=" .. tostring(lastFocusUnit) .. "  enterCount=" .. tostring(tooltipEnterCount))
-    DEFAULT_CHAT_FRAME:AddMessage("  tickCount=" .. tostring(tickCount) .. "  lastUpdErr=" .. tostring(lastUpdErr) .. "  classicHideCount=" .. tostring(classicHideCount))
-    DEFAULT_CHAT_FRAME:AddMessage("  tooltip: " .. tostring(lastTipInfo))
-    -- HoT icon diagnostic: last SyncIcons state + a direct probe of the scan
-    -- tables for the currently-focused unit.
-    local dbgUnit = lastFocusUnit
-    if not dbgUnit then
-        local mfdiag = MouseFocus_GetMouseFocus and MouseFocus_GetMouseFocus() or GetMouseFocus()
-        if mfdiag then dbgUnit = SecureButton_GetUnit and SecureButton_GetUnit(mfdiag) end
-    end
-    local probeIcons = "n/a"
-    if dbgUnit and HealBot_UnitGUID and HealBot_retHoTdetails then
-        local g = HealBot_UnitGUID(dbgUnit)
-        local ic, tm = HealBot_retHoTdetails(g)
-        if ic then
-            local n = 0
-            for _, s in pairs(ic) do if s and s > 0 then n = n + 1 end end
-            probeIcons = "unit=" .. tostring(dbgUnit) .. " guid=" .. tostring(g) .. " activeSlots=" .. n
-        else
-            probeIcons = "unit=" .. tostring(dbgUnit) .. " guid=" .. tostring(g) .. " icons=nil"
-        end
-        -- List every tracked hotID with its resolved texture + remaining time,
-        -- to see whether a debuff reaches the table, resolves a texture, and is
-        -- expired-but-stuck (sec<0 with slot>0).
-        if ic then
-            local nowD = GetTime()
-            local cnt = 0
-            for hotID, slot in pairs(ic) do
-                if slot and slot > 0 then
-                    cnt = cnt + 1
-                    if cnt <= 8 then
-                        local _, nm = strsplit("!", hotID)
-                        local tex = HealBot_Icon_Texture and HealBot_Icon_Texture(nm)
-                        local sec = (tm and tm[hotID]) and math.floor(tm[hotID] - nowD) or "?"
-                        DEFAULT_CHAT_FRAME:AddMessage(string.format(
-                            "    [%d] slot=%s sec=%s tex=%s  %s",
-                            cnt, tostring(slot), tostring(sec),
-                            (tex and "OK" or "NIL"), tostring(nm)))
-                    end
-                end
-            end
-            if cnt == 0 then
-                DEFAULT_CHAT_FRAME:AddMessage("    (no active slots)")
-            end
-        end
-    end
-    DEFAULT_CHAT_FRAME:AddMessage("  icons: " .. tostring(lastIconDbg) .. " | " .. probeIcons)
-    -- Live probe: does SecureButton_GetUnit resolve the current focus?
-    if mf then
-        local probe = "no-SBGU"
-        if SecureButton_GetUnit then
-            local ok, u = pcall(SecureButton_GetUnit, mf)
-            probe = "ok=" .. tostring(ok) .. " u=" .. tostring(u)
-            local p = mf:GetParent()
-            if (not ok or not u) and p then
-                local ok2, u2 = pcall(SecureButton_GetUnit, p)
-                probe = probe .. " | parent ok=" .. tostring(ok2) .. " u=" .. tostring(u2)
-            end
-        end
-        DEFAULT_CHAT_FRAME:AddMessage("  resolveProbe: " .. probe)
     end
 end
 
