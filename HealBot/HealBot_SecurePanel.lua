@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v187-flat-deadlock-fix"
+HealBot_SecurePanel.VERSION = "v188-target-cell-init-size"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1809,8 +1809,12 @@ local function CreateFrames()
     targetBtn:SetFrameStrata("LOW")
     targetBtn:SetFrameLevel(25)
     targetBtn:SetAttribute("unit", "target")
-    targetBtn:SetWidth(122)
-    targetBtn:SetHeight(22)
+    -- Start at the real skin size so a reload doesn't leave a thin cell: the
+    -- per-tick resize in UpdateTargetCell only runs on safe ticks, so a target
+    -- shown on an unsafe first tick would otherwise keep this creation size.
+    local initDims = SkinDims()
+    targetBtn:SetWidth(initDims.w)
+    targetBtn:SetHeight(initDims.h)
     -- Anchor below the pet header so the target always sits under the pets column
     -- and follows it as the pet header grows/shrinks in combat (live anchor).
     targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, 0)
