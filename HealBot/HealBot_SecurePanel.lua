@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v184-flat-token-fix"
+HealBot_SecurePanel.VERSION = "v185-target-tail-anchor"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1548,14 +1548,21 @@ function PositionTailAnchor(petCount, showTarget)
     end
     tailAnchor:ClearAllPoints()
     tailAnchor:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, firstBarDy)
-    -- Re-anchor the target below the pet header. When pets are shown we leave a
-    -- label-height gap so the target's "Моя цель" label clears the last pet bar;
-    -- with no pets the target sits at the top of the tail (no gap needed). The
+    -- Anchor the target at the TOP of the tail column, shifted DOWN only by the
+    -- real pets-column height when pets are actually shown. Do NOT anchor to
+    -- petHeader:BOTTOMLEFT -- a hidden petHeader keeps its LAST height (e.g. tall
+    -- from pets that existed before the minigame), so BOTTOMLEFT stays far below
+    -- and the target floats down the screen. petHeader is anchored to tailAnchor
+    -- TOPLEFT at 0,0, so tailAnchor TOP is exactly the first pet's top; the target
+    -- sits below the pets' true height (petCount rows) plus the label gap. The
     -- target is a secure button, so this runs only out of combat (guarded above).
     if targetBtn then
-        local gap = (petCount and petCount > 0) and -(14 + 2) or 0
+        local down = 0
+        if petCount and petCount > 0 then
+            down = petCount * d.h + (petCount - 1) * d.rspace + (14 + 2)
+        end
         targetBtn:ClearAllPoints()
-        targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, gap)
+        targetBtn:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, -down)
     end
 end
 
