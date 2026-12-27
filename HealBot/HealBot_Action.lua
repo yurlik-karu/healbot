@@ -2021,11 +2021,33 @@ function HealBot_Action_SetButtonAttrib(button,bbutton,bkey,status,j)
             if slotNo then
                 local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
                 local abs = slotNo + (5 + off) * 12
-                button:SetAttribute(HB_prefix.."type"..j, "action");
-                button:SetAttribute(HB_prefix.."action"..j, abs);
-                button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
-                button:SetAttribute(HB_prefix.."type-heal"..j, "action");
-                button:SetAttribute(HB_prefix.."action-heal"..j, abs);
+                -- Prefer the SPELL path: this client's UseAction ignores the unit
+                -- (its 2nd arg is a boolean mouseover flag, not a unit), so a
+                -- type=action bind self-casts. A type=spell bind goes through
+                -- CastSpellByName(name, unit) which honors the clicked bar's unit
+                -- -- exactly how the NPC's own L/R/M heals work on hover. Resolve
+                -- the bonus slot's spell name (SecurePanel tooltip probe, cached).
+                local resolver = HealBot_SecurePanel and HealBot_SecurePanel.BonusSlotSpell
+                local spName = resolver and resolver(slotNo)
+                if spName then
+                    button:SetAttribute(HB_prefix.."type"..j, "spell");
+                    button:SetAttribute(HB_prefix.."spell"..j, spName);
+                    button:SetAttribute(HB_prefix.."action"..j, nil);
+                    button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
+                    button:SetAttribute(HB_prefix.."type-heal"..j, "spell");
+                    button:SetAttribute(HB_prefix.."spell-heal"..j, spName);
+                    button:SetAttribute(HB_prefix.."action-heal"..j, nil);
+                else
+                    -- Fallback: no resolvable name (e.g. resolver not loaded yet) ->
+                    -- the old type=action path (casts on mouseover/self).
+                    button:SetAttribute(HB_prefix.."type"..j, "action");
+                    button:SetAttribute(HB_prefix.."action"..j, abs);
+                    button:SetAttribute(HB_prefix.."spell"..j, nil);
+                    button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
+                    button:SetAttribute(HB_prefix.."type-heal"..j, "action");
+                    button:SetAttribute(HB_prefix.."action-heal"..j, abs);
+                    button:SetAttribute(HB_prefix.."spell-heal"..j, nil);
+                end
                 hbAttribsMinReset[button.id..HB_prefix..status..j]=true
             else
                 button:SetAttribute(HB_prefix.."helpbutton"..j, nil);
