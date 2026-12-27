@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v175-remove-login-diag"
+HealBot_SecurePanel.VERSION = "v176-tainted-overlay-pool"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -46,6 +46,19 @@ local tailAnchor = nil    -- tainted frame the pet header anchors to (the tail c
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
+-- Plan A (tainted overlay): the SecureGroupHeader children are PROTECTED, so
+-- their click binds cannot be updated when the roster reflows mid-combat (a bar
+-- re-pointed from raid10 to raid15 keeps its old bind -> stale heals). Classic
+-- HealBot never breaks because its buttons are TAINTED and rebound every frame.
+-- Fix: for every shown secure child we place a TAINTED click button
+-- (HealBot_SecureBarTemplate, Blizzard's trusted SecureUnitButton_OnClick)
+-- exactly over it, assign the child's current unit, and rebind it EVERY tick --
+-- allowed in combat because the overlay is tainted. The protected child becomes
+-- a pure layout/roster oracle (it still drives positions and the unit list);
+-- the overlay is the frame the mouse actually hits and casts from.
+local USE_OVERLAY = true
+local overlayGroup = {}   -- tainted click buttons over group children, keyed by gidx
+local overlayPet = {}     -- tainted click buttons over pet children, keyed by child slot
 -- When the player's talent spec changes, HealBot rebuilds its binds from
 -- HealBot_Config.CurrentSpec and clears the shared attribute cache. Our buttons
 -- keep the same unit then, so we must force a rebind. We rebind over a few
@@ -214,6 +227,72 @@ local function GetPetVisualButton(i)
     if not visual.petvb then visual.petvb = {} end
     if not visual.petvb[i] then visual.petvb[i] = MakeVisualButton(visual) end
     return visual.petvb[i]
+end
+
+-- Forward declarations: the overlay sync below binds clicks, but BindClicks /
+-- ApplyResBind are defined further down. Declare the locals here so the overlay
+-- functions capture them (same pattern as `local SyncIcons` below).
+local BindClicks, ApplyResBind
+
+-- TAINTED overlay click button (Plan A). Created by our (tainted) code from
+-- Blizzard's HealBot_SecureBarTemplate, which inherits SecureUnitButtonTemplate
+-- and whose OnClick is Blizzard's trusted SecureUnitButton_OnClick -- so a click
+-- casts in combat (the click path never touches tainted code), yet because the
+-- frame is tainted, SetAttribute/SetPoint/unit-assignment are all allowed during
+-- combat-lockdown. This is exactly the classic HealBot pattern, applied as a
+-- transparent click layer over each protected SecureGroupHeader child.
+local function MakeOverlayButton(parent)
+    local b = CreateFrame("Button", nil, parent, "HealBot_SecureBarTemplate")
+    b:EnableMouse(true)
+    b:EnableMouseWheel(false)
+    -- Parented directly to UIParent (not the visual container) at a frame level
+    -- ABOVE the secure header (25) so the overlay -- not the protected child it
+    -- sits over -- is the mouse focus and tooltip target. Within the LOW strata,
+    -- frames sort by level, so a UIParent child at 26 draws above the header's
+    -- children; a child of the level-21 visual container would draw BELOW them.
+    b:SetFrameStrata("LOW")
+    b:SetFrameLevel(26)
+    b.hbsp_overlay = true
+    -- Same vehicle/NPC remap the protected children use: a member possessing an
+    -- NPC is healed as that NPC (raidpetN/pet) at click time.
+    b:SetAttribute("toggleForVehicle", true)
+    b:SetWidth(1); b:SetHeight(1)
+    b:Hide()
+    return b
+end
+
+local function GetOverlayButton(pool, i)
+    if not pool[i] then pool[i] = MakeOverlayButton(UIParent) end
+    return pool[i]
+end
+
+-- Place one overlay button over a secure child and (re)bind it to that child's
+-- CURRENT unit. Runs every tick, in combat too. Positioning follows the child's
+-- live geometry (the header reflows it for free); the bind is refreshed whenever
+-- the underlying unit token changes, which is precisely the reflow case the
+-- protected child could not handle on its own.
+local function SyncOverlay(ov, child, index)
+    if not (child and child:IsShown()) then ov:Hide(); return end
+    local l, r, t, b = child:GetLeft(), child:GetRight(), child:GetTop(), child:GetBottom()
+    if not l then ov:Hide(); return end
+    if ov._ancL ~= l or ov._ancR ~= r or ov._ancT ~= t or ov._ancB ~= b then
+        ov._ancL, ov._ancR, ov._ancT, ov._ancB = l, r, t, b
+        ov:ClearAllPoints()
+        ov:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
+        ov:SetPoint("BOTTOMRIGHT", child, "BOTTOMRIGHT", 0, 0)
+    end
+    ov:Show()
+    -- Mirror the child's CURRENT unit onto the overlay. BindClicks reads the unit
+    -- from the button's own "unit" attribute, and Blizzard only sets that on the
+    -- protected child -- so we copy it here. SetAttribute on this tainted frame is
+    -- allowed during combat, which is the whole point of the overlay.
+    local cu = SecureButton_GetUnit(child)
+    if ov:GetAttribute("unit") ~= cu then ov:SetAttribute("unit", cu) end
+    -- Bind to the child's current unit. BindClicks caches per-unit (hbsp_bound)
+    -- and only rewrites attributes when the token actually changed, so this is
+    -- cheap in steady state and correct the instant the header re-points the slot.
+    BindClicks(ov, index)
+    ApplyResBind(ov)
 end
 
 -- Forward declaration: defined after SyncVisual, called from within it.
@@ -986,7 +1065,7 @@ end
 -- Set click attributes on a secure button. SetAttribute is allowed from tainted
 -- code and does NOT taint the frame. Only safe out of combat for protected
 -- attributes, so we (re)bind when out of combat and the unit changed.
-local function BindClicks(secureBtn, index)
+BindClicks = function(secureBtn, index)
     local unit = SecureButton_GetUnit(secureBtn)
     if secureBtn.hbsp_bound == unit and rebindCountdown <= 0 then return end
     secureBtn.hbsp_bound = unit
@@ -1041,7 +1120,7 @@ local RES_ATTRS = {
     "helpbutton1", "type-heal1", "spell-heal1", "macro-heal1", "item-heal1",
 }
 
-local function ApplyResBind(secureBtn)
+ApplyResBind = function(secureBtn)
     local unit = SecureButton_GetUnit(secureBtn)
     if not unit then return end
     local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit)
@@ -1724,6 +1803,7 @@ local TARGET_BTN_NAME = "HealBot_SecurePanelTargetBtn"
 local PET_BTN_PREFIX = "HealBot_SecurePanelPetHeader"
 local function IsOurButton(f)
     if not (f and f.GetName) then return false end
+    if f.hbsp_overlay then return true end   -- tainted Plan A overlay click button
     local n = f:GetName()
     if not n then return false end
     if n == TARGET_BTN_NAME then return true end
@@ -2184,10 +2264,15 @@ local function UpdatePets(dims, safe, groupGUIDs)
             if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
                 b:SetWidth(dims.w); b:SetHeight(dims.h)
             end
-            if safe then BindClicks(b, 200 + i); ApplyResBind(b) end
+            if USE_OVERLAY then
+                SyncOverlay(GetOverlayButton(overlayPet, i), b, 5200 + i)
+            elseif safe then
+                BindClicks(b, 200 + i); ApplyResBind(b)
+            end
             SyncVisual(GetPetVisualButton(i), b)
         else
             if visual.petvb and visual.petvb[i] then visual.petvb[i]:Hide() end
+            if overlayPet[i] then overlayPet[i]:Hide() end
         end
     end
     if petsLabel then
@@ -2367,7 +2452,11 @@ local function UpdaterTick(self, elapsed)
                 if safe and b:GetAttribute("toggleForVehicle") ~= true then
                     b:SetAttribute("toggleForVehicle", true)
                 end
-                if safe then BindClicks(b, gidx); ApplyResBind(b) end
+                if USE_OVERLAY then
+                    SyncOverlay(GetOverlayButton(overlayGroup, gidx), b, 5000 + gidx)
+                elseif safe then
+                    BindClicks(b, gidx); ApplyResBind(b)
+                end
                 SyncVisual(GetVisualButton(gidx), b)
                 -- Record the GUID of the unit this group bar shows (the NPC token
                 -- for a swapped member) so the pet column can skip duplicates.
@@ -2389,6 +2478,9 @@ local function UpdaterTick(self, elapsed)
     end
     -- Hide any leftover visual buttons beyond the ones we just used.
     for i = gidx + 1, MAX do if visual.vb[i] then visual.vb[i]:Hide() end end
+    if USE_OVERLAY then
+        for i = gidx + 1, MAX do if overlayGroup[i] then overlayGroup[i]:Hide() end end
+    end
     -- Update pets BEFORE the target cell: UpdateTargetCell consults the pet
     -- cache (currentPetUnits) to hide a redundant target that's already a pet bar.
     local petCount = UpdatePets(dims, safe, groupGUIDs)
@@ -2517,7 +2609,7 @@ local pendingEnable = nil   -- nil = nothing pending; true = want ON; false = wa
 -- no-op. Safe to call whether or not the lockdown is on (SetAttribute just
 -- fails silently if it is, and the updater retries when it clears).
 local function BindAllVisible()
-    if InCombatLockdown and InCombatLockdown() then return 0, true end
+    local locked = (InCombatLockdown and InCombatLockdown())
     local n = 0
     local gidx = 0
     for _, a in ipairs(activeHeaders) do
@@ -2525,8 +2617,17 @@ local function BindAllVisible()
             local b = a.h:GetAttribute("child" .. i)
             if b and b:IsShown() then
                 gidx = gidx + 1
-                BindClicks(b, gidx)
-                ApplyResBind(b)
+                if USE_OVERLAY then
+                    -- Create + bind the TAINTED overlay now, while the lockdown is
+                    -- (still) off. The overlay is tainted, so this works even if the
+                    -- lockdown were on -- unlike binding the protected child below.
+                    local ov = GetOverlayButton(overlayGroup, gidx)
+                    local cu = SecureButton_GetUnit(b)
+                    if ov:GetAttribute("unit") ~= cu then ov:SetAttribute("unit", cu) end
+                    BindClicks(ov, 5000 + gidx); ApplyResBind(ov)
+                elseif not locked then
+                    BindClicks(b, gidx); ApplyResBind(b)
+                end
                 n = n + 1
             end
         end
@@ -2535,14 +2636,22 @@ local function BindAllVisible()
         for i = 1, MAX do
             local b = petHeader:GetAttribute("child" .. i)
             if b and b:IsShown() then
-                BindClicks(b, 200 + i)
-                ApplyResBind(b)
+                if USE_OVERLAY then
+                    local ov = GetOverlayButton(overlayPet, i)
+                    local cu = SecureButton_GetUnit(b)
+                    if ov:GetAttribute("unit") ~= cu then ov:SetAttribute("unit", cu) end
+                    BindClicks(ov, 5200 + i); ApplyResBind(ov)
+                elseif not locked then
+                    BindClicks(b, 200 + i); ApplyResBind(b)
+                end
                 n = n + 1
             end
         end
     end
+    -- targetBtn is itself a tainted standalone button (created by our code), so
+    -- it can be rebound in combat directly -- no overlay needed for it.
     if targetBtn then BindClicks(targetBtn, 60); ApplyResBind(targetBtn) end
-    return n, false
+    return n, locked
 end
 
 local function EnablePanelNow()
@@ -2586,6 +2695,10 @@ end
 
 local function DisablePanelNow()
     for _, hd in ipairs(HEADERS) do hd.h:Hide(); hd.label:Hide() end
+    for i = 1, MAX do
+        if overlayGroup[i] then overlayGroup[i]:Hide() end
+        if overlayPet[i] then overlayPet[i]:Hide() end
+    end
     if petHeader then petHeader:Hide() end
     if visual and visual.petvb then for _, v in ipairs(visual.petvb) do v:Hide() end end
     if petsLabel then petsLabel:Hide() end
