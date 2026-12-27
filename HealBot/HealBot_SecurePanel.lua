@@ -2861,10 +2861,18 @@ function HealBot_SecurePanel_Diag()
         if off > 0 then
             for n = 1, 12 do
                 local abs = n + (5 + off) * 12
-                local nm = (GetActionText and GetActionText(abs)) or "?"
-                local atype = (GetActionInfo and GetActionInfo(abs)) or "?"
-                if nm and nm ~= "" then
-                    lines[#lines + 1] = string.format("  slot%d abs=%d [%s] %s", n, abs, tostring(atype), tostring(nm))
+                -- This Sirus client's GetActionInfo returns retail-style
+                -- (actionType, id1, subType, spellID). For a spell, subType is the
+                -- spell NAME and spellID/id1 the spell id; resolve the name from
+                -- whichever is available (GetActionText is empty for bonus slots).
+                local atype, id1, subtype, spellID = (GetActionInfo and GetActionInfo(abs))
+                local nm = (GetActionText and GetActionText(abs))
+                if (not nm or nm == "") and subtype and subtype ~= "" then nm = subtype end
+                if (not nm or nm == "") and spellID then nm = (GetSpellInfo and GetSpellInfo(spellID)) end
+                if (not nm or nm == "") and id1 and atype == "spell" then nm = (GetSpellInfo and GetSpellInfo(id1)) end
+                if atype then
+                    lines[#lines + 1] = string.format("  slot%d abs=%d [%s] id=%s sid=%s nm=%s",
+                        n, abs, tostring(atype), tostring(id1), tostring(spellID), tostring(nm))
                 end
             end
         end
