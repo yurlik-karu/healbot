@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v185-target-tail-anchor"
+HealBot_SecurePanel.VERSION = "v186-bonusbar-dump"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2848,6 +2848,27 @@ function HealBot_SecurePanel_Diag()
             parts[#parts + 1] = string.format("raid%d=%s(g%s%s)", i, tostring(name), tostring(grp), veh and "/V" or "")
         end
         DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP roster]|r " .. (#parts > 0 and table.concat(parts, " ") or "(no raid)"))
+    end
+    -- Bonus action bar ground-truth: during possession the NPC's abilities live
+    -- on the BONUS action bar (GetBonusBarOffset()>0), NOT in the player's spell
+    -- book. A secure click with type="action" fires UseAction(<abs action>, unit)
+    -- where abs = slotN + (5+offset)*12. Dump each bonus slot's absolute action id
+    -- and its name (GetActionText/GetActionInfo are NOT protected, so tainted code
+    -- can read them) so we can build a name->action map for possession casting.
+    do
+        local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+        local lines = { string.format("|cffff8800[HBSP bonusbar]|r offset=%d page=%d", off, (GetActionBarPage and GetActionBarPage()) or 0) }
+        if off > 0 then
+            for n = 1, 12 do
+                local abs = n + (5 + off) * 12
+                local nm = (GetActionText and GetActionText(abs)) or "?"
+                local atype = (GetActionInfo and GetActionInfo(abs)) or "?"
+                if nm and nm ~= "" then
+                    lines[#lines + 1] = string.format("  slot%d abs=%d [%s] %s", n, abs, tostring(atype), tostring(nm))
+                end
+            end
+        end
+        for _, l in ipairs(lines) do DEFAULT_CHAT_FRAME:AddMessage(l) end
     end
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP bind probe]|r (hover the broken bar, then read its line)")
     local HB_PREFIXES = { "", "shift-", "ctrl-", "alt-", "alt-shift-", "ctrl-shift-" }
