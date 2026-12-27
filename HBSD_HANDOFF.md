@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v185-target-tail-anchor** (HEAD `4434ded`). Overlay disabled (v177); possession layout + buff/debuff split fixed (v179/v180); tail column placed synchronously (v181); `/hbsecdbg` trimmed to a compact bind probe (v182) + `[HBSP roster]` line (v183); spec-switch stale-bind fix (`abfa0ce`); flat-mode (headers OFF) pseudo-raid token drop fixed (v184). The mid-combat bind desync is still open -- awaiting a raid log from the bind probe.
+> Current state: **v185-target-tail-anchor** (HEAD `4434ded`). Overlay disabled (v177); possession layout + buff/debuff split fixed (v179/v180); tail column placed synchronously (v181); `/hbsecdbg` trimmed to a compact bind probe (v182) + `[HBSP roster]` line (v183); spec-switch stale-bind fix (`abfa0ce`); flat-mode (headers OFF) pseudo-raid token drop fixed (v184); **@slotN possession-cast token WORKING** (cast the NPC's bonus-bar ability via UseAction, `54e3a49`). The mid-combat bind desync is still open -- awaiting a raid log from the bind probe.
 > User communicates in **Russian**.
 
 ---
