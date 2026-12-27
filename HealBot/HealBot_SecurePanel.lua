@@ -2721,6 +2721,15 @@ local function EnablePanelNow()
     -- appear but do nothing). Binding here closes that gap. Idempotent (BindClicks
     -- caches per-unit), so the normal updater path is unaffected.
     BindAllVisible()
+    -- Position the tail column (pets + target) NOW, in the same lockdown-off
+    -- window. The group grid is placed synchronously by RebuildHeaders/Show, but
+    -- the tail is normally positioned by PositionTailAnchor in UpdaterTick -- and
+    -- OnUpdate does not fire during the loading screen, so on a reload INTO
+    -- combat the first tick already has the lockdown on and PositionTailAnchor
+    -- returns early, leaving the target cell at its off-screen creation spot
+    -- (the "target floating in the middle of the screen" bug). Positioning it
+    -- here while the lockdown is still off fixes that; later ticks refine it.
+    PositionTailAnchor(petHeader and petHeader:IsShown() and 1 or 0, targetBtn and targetBtn:IsShown())
     if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
     DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
 end
@@ -3139,6 +3148,15 @@ spInit:SetScript("OnEvent", function(self, event)
     -- rebinding on every later roster change.
     if enabled and not self.boundOnce then
         local n, locked = BindAllVisible()
+        -- Place the tail column (pets + target) in this same lockdown-off pass.
+        -- At VARIABLES_LOADED the roster is often still empty so the grid has no
+        -- real geometry yet; here the children exist and the group grid is laid
+        -- out, so the tail anchors to its true right edge. Without this, a reload
+        -- INTO combat leaves the target cell floating (PositionTailAnchor in the
+        -- updater is combat-guarded and never runs once the lockdown is on).
+        if (not locked) and n and n > 0 then
+            PositionTailAnchor(petHeader and petHeader:IsShown() and 1 or 0, targetBtn and targetBtn:IsShown())
+        end
         if (not locked) and n and n > 0 then self.boundOnce = true end
     end
 end)
