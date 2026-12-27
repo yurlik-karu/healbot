@@ -2279,14 +2279,14 @@ local function UpdatePets(dims, safe, groupGUIDs)
     for i = 1, MAX do
         local b = shown and petHeader:GetAttribute("child" .. i) or nil
             local pu = b and b:IsShown() and SecureButton_GetUnit(b) or nil
-            -- With the vehicle swap, a possessing member's NPC already appears as a
-            -- swapped bar in the group grid. Skip a pet bar that shows the same NPC
-            -- (same GUID) so it isn't drawn twice.
+            -- With the vehicle swap, a possessing member's NPC already appears as
+            -- a swapped bar in the group grid. Skip a pet bar that shows the same
+            -- NPC so it isn't drawn twice. Match by the NPC's display token (the
+            -- group grid records HBSD_DisplayUnit, e.g. raidpet3) rather than a
+            -- GUID, which HealBot builds by concatenating names and is unreliable
+            -- for pet tokens -- a missed match duplicated every NPC.
             local dup = false
-            if pu and groupGUIDs and HealBot_UnitGUID then
-                local g = HealBot_UnitGUID(pu)
-                if g and groupGUIDs[g] then dup = true end
-            end
+            if pu and groupGUIDs and groupGUIDs[pu] then dup = true end
             if b and b:IsShown() and not dup then
             n = n + 1
             if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
@@ -2486,10 +2486,14 @@ local function UpdaterTick(self, elapsed)
                     BindClicks(b, gidx); ApplyResBind(b)
                 end
                 SyncVisual(GetVisualButton(gidx), b)
-                -- Record the GUID of the unit this group bar shows (the NPC token
-                -- for a swapped member) so the pet column can skip duplicates.
-                local gu = HealBot_UnitGUID and HealBot_UnitGUID(HBSD_DisplayUnit(SecureButton_GetUnit(b)))
-                if gu then groupGUIDs[gu] = true end
+                -- Record the DISPLAY token this group bar shows (the NPC token,
+                -- e.g. raidpet3, for a swapped/possessing member) so the pet
+                -- column can skip a duplicate of the same NPC. Match by token,
+                -- not GUID: HealBot_UnitGUID concatenates names and is unreliable
+                -- for pet tokens, so a GUID clash silently missed duplicates and
+                -- the NPC showed twice (group grid + pet column).
+                local dt = HBSD_DisplayUnit(SecureButton_GetUnit(b))
+                if dt then groupGUIDs[dt] = true end
             elseif visual.vb[gidx + 1] then
                 visual.vb[gidx + 1]:Hide()
             end
