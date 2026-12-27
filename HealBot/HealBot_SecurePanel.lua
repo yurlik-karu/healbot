@@ -2810,6 +2810,56 @@ function HealBot_SecurePanel_Diag()
         local nr = GetNumRaidMembers and GetNumRaidMembers() or 0
         for i = 1, nr do probe("raid" .. i); probe("raidpet" .. i) end
     end
+    -- BIND-DESYNC PROBE: for every shown group/pet bar, dump the child's actual
+    -- unit, the name the bar DISPLAYS, and the raw click attributes for the
+    -- common combos. When a bind "goes to the wrong person", run /hbsecdbg while
+    -- hovering that bar and compare: does the shown name match the unit the bind
+    -- resolves to? This is the ground truth that ends the guessing.
+    DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP bind probe]|r (hover the broken bar, then read its line)")
+    local function dumpBar(tag, b, vb, mx, my)
+        if not (b and b:IsShown()) then return end
+        local u = SecureButton_GetUnit(b)
+        local disp = vb and vb._unit or "?"
+        local dispName = (u and UnitName and UnitName(u)) or "?"
+        -- Is the mouse (a click here) actually over THIS child's rect?
+        local over = ""
+        if mx and b.GetLeft then
+            local l, r, t, bo = b:GetLeft(), b:GetRight(), b:GetTop(), b:GetBottom()
+            if l and mx >= l and mx <= r and my >= bo and my <= t then over = " <MOUSE-HERE>" end
+        end
+        -- Which attribute each mouse button resolves to (Blizzard picks the
+        -- modifier-prefixed + button-suffixed attribute at click time).
+        local function at(a) return tostring(b:GetAttribute(a)) end
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "  %s unit=%s shown=%s%s | disp=%s | type1=%s spell1=%s help1=%s | type2=%s spell2=%s | ctrl-type3=%s ctrl-spell3=%s | bound=%s res=%s",
+            tag, tostring(u), tostring(dispName), over, tostring(disp),
+            at("type1"), at("spell1"), at("helpbutton1"),
+            at("type2"), at("spell2"),
+            at("ctrl-type3"), at("ctrl-spell3"),
+            tostring(b.hbsp_bound), tostring(b.hbsp_resbound)))
+    end
+    do
+        local mx, my = (GetCursorPosition and GetCursorPosition()) or 0, 0
+        local s = UIParent and UIParent:GetEffectiveScale() or 1
+        mx, my = mx / s, my / s
+        local gidx = 0
+        for _, a in ipairs(activeHeaders) do
+            for i = 1, MAX do
+                local b = a.h:GetAttribute("child" .. i)
+                if b and b:IsShown() then
+                    gidx = gidx + 1
+                    dumpBar("g" .. gidx, b, visual and visual.vb[gidx], mx, my)
+                end
+            end
+        end
+        if petHeader then
+            for i = 1, MAX do
+                local b = petHeader:GetAttribute("child" .. i)
+                if b and b:IsShown() then dumpBar("p" .. i, b, visual and visual.petvb and visual.petvb[i], mx, my) end
+            end
+        end
+        if targetBtn and targetBtn:IsShown() then dumpBar("tgt", targetBtn, visual and visual.targetVB, mx, my) end
+    end
     -- Resolve the live focus NOW so lastFocusUnit/enterCount below reflect the
     -- exact frame under the cursor at diag time (not the last OnUpdate tick).
     UpdateTooltip()
