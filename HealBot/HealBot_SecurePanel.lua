@@ -2870,9 +2870,25 @@ function HealBot_SecurePanel_Diag()
                 if (not nm or nm == "") and subtype and subtype ~= "" then nm = subtype end
                 if (not nm or nm == "") and spellID then nm = (GetSpellInfo and GetSpellInfo(spellID)) end
                 if (not nm or nm == "") and id1 and atype == "spell" then nm = (GetSpellInfo and GetSpellInfo(id1)) end
+                -- Fallback name source: the slot's icon texture. HealBot knows the
+                -- icon of each configured spell (GetSpellTexture), so a texture
+                -- match maps a button to its bonus slot WITHOUT needing a name
+                -- (this client's GetActionInfo returns nil name/id for bonus slots).
+                local tex = (GetActionTexture and GetActionTexture(abs))
+                -- And a tooltip probe: SetAction reads the real name even when
+                -- GetActionInfo is empty. Only a diagnostic here; the shipped
+                -- feature should prefer texture matching.
+                local tipName = "?"
+                if GameTooltip and GameTooltip.SetAction then
+                    if GameTooltip.SetOwner then GameTooltip:SetOwner(UIParent, "ANCHOR_NONE") end
+                    GameTooltip:SetAction(abs)
+                    local l1 = _G["GameTooltipTextLeft1"]
+                    tipName = (l1 and l1.GetText and l1:GetText()) or "?"
+                    GameTooltip:Hide()
+                end
                 if atype then
-                    lines[#lines + 1] = string.format("  slot%d abs=%d [%s] id=%s sid=%s nm=%s",
-                        n, abs, tostring(atype), tostring(id1), tostring(spellID), tostring(nm))
+                    lines[#lines + 1] = string.format("  slot%d abs=%d [%s] tex=%s tip=%s",
+                        n, abs, tostring(atype), tostring(tex), tostring(tipName))
                 end
             end
         end
