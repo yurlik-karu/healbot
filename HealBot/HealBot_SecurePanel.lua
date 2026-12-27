@@ -2651,11 +2651,14 @@ local function UpdaterTick(self, elapsed)
     -- closes while still locked down and the buttons never pick up the new spec's
     -- spells until a /reload.
     if rebindCountdown > 0 and safe then rebindCountdown = rebindCountdown - 1 end
-    -- Action test: the bonus-bar slot numbers depend on GetBonusBarOffset(), which
-    -- changes when the player sits in (or exits) an NPC. When the offset changes
-    -- while the test is active and it is safe to rebind, reopen the rebind window
-    -- so BindClicks recomputes the abs slot ids for the new offset.
-    if HealBot_SecurePanel.ACTIONTEST and safe then
+    -- The @slotN token (see HealBot_Action_SetButtonAttrib) resolves to the NPC's
+    -- BONUS action bar slot, whose absolute id depends on GetBonusBarOffset(). That
+    -- offset changes when the player sits in (or exits) a vehicle/NPC. When it
+    -- changes and it is safe to rebind, reopen the rebind window so the buttons
+    -- recompute their abs slot ids for the new offset. Rebinding on a possession
+    -- transition is desired anyway (the whole click target changes), and it is
+    -- cheap/rare, so we do it unconditionally.
+    if safe then
         local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
         if lastBonusOffset ~= off then
             lastBonusOffset = off

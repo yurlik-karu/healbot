@@ -2009,7 +2009,29 @@ function HealBot_Action_SetButtonAttrib(button,bbutton,bkey,status,j)
         sName=GetSpellInfo(tonumber(sName))
     end
     if sName then
-        if strlower(sName)==strlower(HEALBOT_DISABLED_TARGET) then
+        -- @slotN token: fire the BONUS action bar slot N (the NPC's ability while
+        -- possessing) via type="action" -> UseAction(abs, unit). abs = N +
+        -- (5 + GetBonusBarOffset())*12. The offset is 0 normally and >0 while in a
+        -- vehicle/possession, so the same token maps to the NPC's slot when you sit
+        -- in one. The SecurePanel re-binds when GetBonusBarOffset changes, so abs
+        -- is recomputed on possession. The help path is set too because Blizzard
+        -- prefers helpbuttonN (-> type-healN/action-healN) on friendly units.
+        if strsub(sName,1,5)=="@slot" then
+            local slotNo = tonumber(strsub(sName,6))
+            if slotNo then
+                local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+                local abs = slotNo + (5 + off) * 12
+                button:SetAttribute(HB_prefix.."type"..j, "action");
+                button:SetAttribute(HB_prefix.."action"..j, abs);
+                button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
+                button:SetAttribute(HB_prefix.."type-heal"..j, "action");
+                button:SetAttribute(HB_prefix.."action-heal"..j, abs);
+                hbAttribsMinReset[button.id..HB_prefix..status..j]=true
+            else
+                button:SetAttribute(HB_prefix.."helpbutton"..j, nil);
+                button:SetAttribute(HB_prefix.."type"..j, nil);
+            end
+        elseif strlower(sName)==strlower(HEALBOT_DISABLED_TARGET) then
             button:SetAttribute(HB_prefix.."helpbutton"..j, "target"..j);
             button:SetAttribute(HB_prefix.."type"..j, "target")
             button:SetAttribute(HB_prefix.."type-target"..j, "target")
