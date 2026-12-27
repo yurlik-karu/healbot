@@ -56,7 +56,13 @@ local MAX = 40
 -- allowed in combat because the overlay is tainted. The protected child becomes
 -- a pure layout/roster oracle (it still drives positions and the unit list);
 -- the overlay is the frame the mouse actually hits and casts from.
-local USE_OVERLAY = true
+-- Plan A (tainted overlay): DISABLED. A SecureUnitButtonTemplate frame inherits
+-- SecureFrameTemplate, which Blizzard declares protected="true" -- so EVERY such
+-- frame is protected regardless of who creates it. Its SetAttribute/SetPoint/Show
+-- are blocked during combat-lockdown, exactly like the header children. There is
+-- no "tainted SecureUnitButtonTemplate" to rebind in combat; the overlay only
+-- re-triggered the lockdown. The real fix is token-stable binds (see handoff).
+local USE_OVERLAY = false
 local overlayGroup = {}   -- tainted click buttons over group children, keyed by gidx
 local overlayPet = {}     -- tainted click buttons over pet children, keyed by child slot
 -- When the player's talent spec changes, HealBot rebuilds its binds from
@@ -282,24 +288,27 @@ local function SyncOverlay(ov, child, index)
     if not (child and child:IsShown()) then ov:Hide(); return end
     local l, r, t, b = child:GetLeft(), child:GetRight(), child:GetTop(), child:GetBottom()
     if not l then ov:Hide(); return end
+    -- TEMP DIAG: pcall each protected-capable op so the FIRST secure violation
+    -- prints its exact message + which op fired, instead of the generic lockdown.
+    local function op(label, fn, ...)
+        local ok, err = pcall(fn, ...)
+        if not ok and not HealBot_SecurePanel._diagDone then
+            HealBot_SecurePanel._diagDone = true
+            DEFAULT_CHAT_FRAME:AddMessage("|cffff4444[HBSP-DIAG] " .. label .. ": " .. tostring(err) .. "|r")
+        end
+    end
     if ov._ancL ~= l or ov._ancR ~= r or ov._ancT ~= t or ov._ancB ~= b then
         ov._ancL, ov._ancR, ov._ancT, ov._ancB = l, r, t, b
-        ov:ClearAllPoints()
-        ov:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", l, b)
-        ov:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", r, t)
+        op("ClearAllPoints", ov.ClearAllPoints, ov)
+        op("SetPoint", ov.SetPoint, ov, "BOTTOMLEFT", UIParent, "BOTTOMLEFT", l, b)
+        op("SetPoint2", ov.SetPoint, ov, "TOPRIGHT", UIParent, "BOTTOMLEFT", r, t)
     end
-    ov:Show()
-    -- Mirror the child's CURRENT unit onto the overlay. BindClicks reads the unit
-    -- from the button's own "unit" attribute, and Blizzard only sets that on the
-    -- protected child -- so we copy it here. SetAttribute on this tainted frame is
-    -- allowed during combat, which is the whole point of the overlay.
+    op("Show", ov.Show, ov)
+    op("GetAttr", ov.GetAttribute, ov, "unit")
     local cu = SecureButton_GetUnit(child)
-    if ov:GetAttribute("unit") ~= cu then ov:SetAttribute("unit", cu) end
-    -- Bind to the child's current unit. BindClicks caches per-unit (hbsp_bound)
-    -- and only rewrites attributes when the token actually changed, so this is
-    -- cheap in steady state and correct the instant the header re-points the slot.
-    BindClicks(ov, index)
-    ApplyResBind(ov)
+    if ov:GetAttribute("unit") ~= cu then op("SetUnit", ov.SetAttribute, ov, "unit", cu) end
+    op("BindClicks", BindClicks, ov, index)
+    op("ApplyResBind", ApplyResBind, ov)
 end
 
 -- Forward declaration: defined after SyncVisual, called from within it.
