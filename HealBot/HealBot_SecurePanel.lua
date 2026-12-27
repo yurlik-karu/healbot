@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v188-target-cell-init-size"
+HealBot_SecurePanel.VERSION = "v189-cast-target-dump"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2979,6 +2979,20 @@ function HealBot_SecurePanel_Diag()
             "  %s unit=%s shown=%s%s | disp=%s | %s | bound=%s res=%s",
             tag, tostring(u), tostring(dispName), over, tostring(disp), geo,
             tostring(b.hbsp_bound), tostring(b.hbsp_resbound)))
+        -- CAST TARGET: this is the EXACT unit UseAction/CastSpellByName receives
+        -- for a click on this bar (SecureButton_GetModifiedUnit is what
+        -- SecureActionButton_OnClick passes to the SECURE_ACTIONS handler). If a
+        -- bind "casts on me instead of the bar", this line shows the truth: if it
+        -- prints the bar's NPC, the bind is correct and the spell is simply
+        -- self-targeted; if it prints player, the unit attribute is wrong.
+        if SecureButton_GetModifiedUnit then
+            local mu1 = SecureButton_GetModifiedUnit(b, 1)
+            local mu2 = SecureButton_GetModifiedUnit(b, 2)
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "      CAST-> LMB=%s(%s)  RMB=%s(%s)",
+                tostring(mu1), tostring(mu1 and UnitName and UnitName(mu1) or "?"),
+                tostring(mu2), tostring(mu2 and UnitName and UnitName(mu2) or "?")))
+        end
         local function at(a) return b:GetAttribute(a) end
         for _, pre in ipairs(HB_PREFIXES) do
             for j = 1, 15 do
