@@ -1,7 +1,7 @@
 # HealBot SecurePanel - handoff / context for new sessions
 
 > Document for continuing work in other sessions or with another model.
-> Current state: **v189-cast-target-dump**. Overlay disabled (v177); possession layout + buff/debuff split fixed (v179/v180); tail column placed synchronously (v181); `/hbsecdbg` trimmed to a compact bind probe (v182) + `[HBSP roster]` line (v183); spec-switch stale-bind fix (`abfa0ce`); flat-mode (headers OFF) pseudo-raid token drop fixed (v184, real fix v187); **@slotN possession-cast token WORKING** (cast the NPC's bonus-bar ability via UseAction, `54e3a49`); target cell init-size fix (v188); `/hbsecdbg` CAST-> line shows the exact unit a click targets (v189). The mid-combat bind desync is still open -- awaiting a raid log from the bind probe.
+> Current state: **v190-action-id-dump**. Overlay disabled (v177); possession layout + buff/debuff split fixed (v179/v180); tail column placed synchronously (v181); `/hbsecdbg` trimmed to a compact bind probe (v182) + `[HBSP roster]` line (v183); spec-switch stale-bind fix (`abfa0ce`); flat-mode (headers OFF) pseudo-raid token drop fixed (v184, real fix v187); **@slotN possession-cast token WORKING** (cast the NPC's bonus-bar ability via UseAction, `54e3a49`); target cell init-size fix (v188); `/hbsecdbg` `CAST->` line proves click targeting is correct (v189); bind probe prints the resolved `@slotN` action id (v190). The mid-combat bind desync is still open -- awaiting a raid log from the bind probe.
 > User communicates in **Russian**.
 
 ---
@@ -187,7 +187,8 @@ veh=true players.
 
 | Commit | Ver | What |
 |---|---|---|
-| (v189) | v189 | `/hbsecdbg` bind probe prints a `CAST->` line per bar: `SecureButton_GetModifiedUnit(b,1)` / `(b,2)` = the EXACT unit `UseAction`/`CastSpellByName` receives for an LMB/RMB click on that bar. Settles the "casts land on me" question -- if it prints the bar's NPC the bind is correct and the spell is just self-targeted; if it prints `player` the unit attribute is wrong. Function-only -- /reload. |
+| `5672b48` | v190 | `/hbsecdbg` bind probe prints the resolved absolute action id for `type=action` binds (the `@slotN` token) as `#<abs>`. Settles whether a `@slotN` bind actually wrote `actionN`/`action-helpN` -- the v189 log showed `B4/B5 = action` with a BLANK id, so either the token didn't resolve to an action id or the dump just wasn't reading it. Function-only -- /reload. |
+| (v189) | v189 | `/hbsecdbg` bind probe prints a `CAST->` line per bar: `SecureButton_GetModifiedUnit(b,1)` / `(b,2)` = the EXACT unit `UseAction`/`CastSpellByName` receives for an LMB/RMB click on that bar. CONFIRMED in a minigame log: every group/pet/target bar resolves `CAST->` to its OWN NPC token (`raidpetN`), NOT `player` -- so the bind targeting is CORRECT; a cast that "lands on me" is a self-targeted spell or a click on your own bar (g5=Xaru=you). NOTE: the probe also lists the transparent secure pet children (`p1..p5`) even when their VISUAL is hidden by the possession dedup (`disp=?`) -- that is NOT a visible duplicate. Function-only -- /reload. |
 | `63d295c` | v188 | **Target cell was thin after a reload.** `targetBtn` was created with a hardcoded `SetWidth(122)/SetHeight(22)`; the real skin size (`dims.h` ~50 incl. mana strip) is only applied in `UpdateTargetCell`, and only on `safe` ticks -- so a target shown on an unsafe first tick kept the thin creation size. Now initialized from `SkinDims()` at creation (like group headers' `initialConfigFunction`). Function-only -- /reload. |
 | `f88c094` | v118 | Resurrection-by-click fix (HELP-path) + orange "dead but can't res from here" marker |
 | `014eb8a` | v119 | Name truncation with "..." (UTF-8-aware) |
