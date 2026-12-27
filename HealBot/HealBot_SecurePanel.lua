@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v189-cast-target-dump"
+HealBot_SecurePanel.VERSION = "v190-action-id-dump"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2996,20 +2996,24 @@ function HealBot_SecurePanel_Diag()
         local function at(a) return b:GetAttribute(a) end
         for _, pre in ipairs(HB_PREFIXES) do
             for j = 1, 15 do
-                local t, sp, mt
+                local t, sp, mt, ac
                 local hb = at(pre .. "helpbutton" .. j)
                 if hb and hb ~= "" then
                     local hp = strsub(hb, 1, #hb - 1)
                     t = at(pre .. "type-" .. hp) or at(pre .. "type" .. j)
                     sp = at(pre .. "spell-" .. hp) or at(pre .. "spell" .. j)
                     mt = at(pre .. "macrotext-" .. hp) or at(pre .. "macrotext" .. j)
+                    ac = at(pre .. "action-" .. hp) or at(pre .. "action" .. j)
                 else
                     t = at(pre .. "type" .. j)
                     sp = at(pre .. "spell" .. j)
                     mt = at(pre .. "macrotext" .. j)
+                    ac = at(pre .. "action" .. j)
                 end
                 if t and t ~= "" then
-                    local val = sp or mt or ""
+                    -- For type=action (the @slotN token) show the resolved absolute
+                    -- action id so we can verify it points at the right bonus slot.
+                    local val = sp or mt or (ac and ("#" .. tostring(ac))) or ""
                     DEFAULT_CHAT_FRAME:AddMessage(string.format(
                         "      %s%s = %s %s", pre == "" and "" or pre, HB_BTNNAME[j], tostring(t), tostring(val)))
                 end
