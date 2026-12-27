@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v182-compact-diag"
+HealBot_SecurePanel.VERSION = "v183-roster-dump"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2809,6 +2809,22 @@ function HealBot_SecurePanel_Diag()
         tostring(InCombatLockdown and InCombatLockdown()),
         #activeHeaders, tostring(header:IsShown()),
         (function() local n = 0; if petHeader then for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end end return n end)()))
+    -- Roster ground-truth: each raid token's subgroup + vehicle flag. The flat
+    -- header (headers OFF) filters by subgroup in 1..8; if a token's subgroup is
+    -- 0 (common in pseudo-raids: BG/arena/minigame) the flat filter drops it even
+    -- though subgroup headers (built from GroupsPresent) may still show it. This
+    -- line is printed independently of what is shown, so a MISSING bar still has a
+    -- roster entry we can read.
+    do
+        local n = GetNumRaidMembers and GetNumRaidMembers() or 0
+        local parts = {}
+        for i = 1, n do
+            local name, _, grp = GetRaidRosterInfo(i)
+            local veh = UnitHasVehicleUI and UnitHasVehicleUI("raid" .. i)
+            parts[#parts + 1] = string.format("raid%d=%s(g%s%s)", i, tostring(name), tostring(grp), veh and "/V" or "")
+        end
+        DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP roster]|r " .. (#parts > 0 and table.concat(parts, " ") or "(no raid)"))
+    end
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP bind probe]|r (hover the broken bar, then read its line)")
     local HB_PREFIXES = { "", "shift-", "ctrl-", "alt-", "alt-shift-", "ctrl-shift-" }
     local HB_BTNNAME = { "L", "R", "M", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13", "B14", "B15" }
