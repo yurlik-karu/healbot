@@ -2816,6 +2816,8 @@ function HealBot_SecurePanel_Diag()
     -- hovering that bar and compare: does the shown name match the unit the bind
     -- resolves to? This is the ground truth that ends the guessing.
     DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP bind probe]|r (hover the broken bar, then read its line)")
+    local HB_PREFIXES = { "", "shift-", "ctrl-", "alt-", "alt-shift-", "ctrl-shift-" }
+    local HB_BTNNAME = { "L", "R", "M", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13", "B14", "B15" }
     local function dumpBar(tag, b, vb, mx, my)
         if not (b and b:IsShown()) then return end
         local u = SecureButton_GetUnit(b)
@@ -2827,16 +2829,37 @@ function HealBot_SecurePanel_Diag()
             local l, r, t, bo = b:GetLeft(), b:GetRight(), b:GetTop(), b:GetBottom()
             if l and mx >= l and mx <= r and my >= bo and my <= t then over = " <MOUSE-HERE>" end
         end
-        -- Which attribute each mouse button resolves to (Blizzard picks the
-        -- modifier-prefixed + button-suffixed attribute at click time).
-        local function at(a) return tostring(b:GetAttribute(a)) end
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "  %s unit=%s shown=%s%s | disp=%s | type1=%s spell1=%s help1=%s | type2=%s spell2=%s | ctrl-type3=%s ctrl-spell3=%s | bound=%s res=%s",
+            "  %s unit=%s shown=%s%s | disp=%s | bound=%s res=%s",
             tag, tostring(u), tostring(dispName), over, tostring(disp),
-            at("type1"), at("spell1"), at("helpbutton1"),
-            at("type2"), at("spell2"),
-            at("ctrl-type3"), at("ctrl-spell3"),
             tostring(b.hbsp_bound), tostring(b.hbsp_resbound)))
+        -- Dump the EFFECTIVE bind for every modifier x mouse-button combo that
+        -- is actually set. Blizzard resolves a friendly click through the HELP
+        -- path (helpbutton<j>=heal<j> -> type-heal<j>/spell-heal<j>), so follow
+        -- it; otherwise use the plain type<j>/spell<j>/macrotext<j>.
+        local function at(a) return b:GetAttribute(a) end
+        for _, pre in ipairs(HB_PREFIXES) do
+            for j = 1, 15 do
+                local t, sp, mt
+                local hb = at(pre .. "helpbutton" .. j)
+                if hb and hb ~= "" then
+                    -- help path: Blizzard looks up type-<hb>/spell-<hb>
+                    local hp = strsub(hb, 1, #hb - 1) -- "heal1" -> "heal"
+                    t = at(pre .. "type-" .. hp) or at(pre .. "type" .. j)
+                    sp = at(pre .. "spell-" .. hp) or at(pre .. "spell" .. j)
+                    mt = at(pre .. "macrotext-" .. hp) or at(pre .. "macrotext" .. j)
+                else
+                    t = at(pre .. "type" .. j)
+                    sp = at(pre .. "spell" .. j)
+                    mt = at(pre .. "macrotext" .. j)
+                end
+                if t and t ~= "" then
+                    local val = sp or mt or ""
+                    DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                        "      %s%s = %s %s", pre == "" and "" or pre, HB_BTNNAME[j], tostring(t), tostring(val)))
+                end
+            end
+        end
     end
     do
         local mx, my = (GetCursorPosition and GetCursorPosition()) or 0, 0
