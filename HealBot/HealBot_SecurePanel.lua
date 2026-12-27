@@ -1137,6 +1137,29 @@ BindClicks = function(secureBtn, index)
     if HealBot_Action_SetAllButtonAttribs then
         HealBot_Action_SetAllButtonAttribs(secureBtn, "Enabled")
     end
+
+    -- ACTION TEST (HealBot_SecurePanel.ACTIONTEST = N): bind ALT + mouse button
+    -- 1..N to the NPC's BONUS action bar slots 1..N via type="action" ->
+    -- UseAction(abs, unit). This proves whether a secure click can fire an NPC
+    -- ability at all (the player's own CastSpellByName fails in possession).
+    -- abs = slotN + (5 + GetBonusBarOffset())*12 (minigame offset was 5 -> 121..).
+    -- Our secure children are created with GetID()==0, so Blizzard's
+    -- ActionButton_CalculateAction takes the "action" attribute path (not the
+    -- GetID path), letting each modifier combo target a different slot. We also
+    -- redirect the HELP path (Blizzard prefers helpbuttonN on friendly units).
+    local ntest = HealBot_SecurePanel.ACTIONTEST or 0
+    if ntest > 0 then
+        local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+        local base = (5 + off) * 12
+        for i = 1, ntest do
+            local abs = base + i
+            secureBtn:SetAttribute("alt-type" .. i, "action")
+            secureBtn:SetAttribute("alt-action" .. i, abs)
+            secureBtn:SetAttribute("alt-helpbutton" .. i, "heal" .. i)
+            secureBtn:SetAttribute("alt-type-heal" .. i, "action")
+            secureBtn:SetAttribute("alt-action-heal" .. i, abs)
+        end
+    end
 end
 
 -- Bind the class resurrection spell to LMB while the unit is a dead friendly
@@ -3071,3 +3094,27 @@ SLASH_HEALBOTSECPANEL1 = "/hbsec"
 SlashCmdList["HEALBOTSECPANEL"] = HealBot_SecurePanel_Toggle
 SLASH_HEALBOTSECPANELDBG1 = "/hbsecdbg"
 SlashCmdList["HEALBOTSECPANELDBG"] = HealBot_SecurePanel_Diag
+
+-- /hbsecact [N] -- ACTION-CAST TEST. Binds ALT + mouse buttons 1..N (default 5)
+-- to the NPC's bonus action bar slots 1..N via type="action" -> UseAction.
+-- /hbsecact 0 turns it off. Force-rebinds all visible bars so it applies at once.
+SLASH_HBSECACT1 = "/hbsecact"
+SlashCmdList["HBSECACT"] = function(msg)
+    local n = tonumber((tostring(msg):gsub("%s", "")))
+    if n == nil then n = 5 end
+    HealBot_SecurePanel.ACTIONTEST = (n > 0) and n or nil
+    if HealBot_SecurePanel.ACTIONTEST then
+        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+            "|cffff8800[HBSP act-test]|r ON: ALT-M1..M%d -> bonus slots 1..%d (offset=%d). Force-rebinding.",
+            n, n, (GetBonusBarOffset and GetBonusBarOffset()) or 0))
+    else
+        DEFAULT_CHAT_FRAME:AddMessage("|cffff8800[HBSP act-test]|r OFF (normal binds restored)")
+    end
+    if InCombatLockdown and InCombatLockdown() then
+        DEFAULT_CHAT_FRAME:AddMessage("|cffff4444[HBSP]|r in combat -- rebind applies when combat ends")
+    else
+        rebindEpoch = rebindEpoch + 100
+        rebindCountdown = 5
+        BindAllVisible()
+    end
+end
