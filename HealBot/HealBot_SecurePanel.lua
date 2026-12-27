@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v186-bonusbar-dump"
+HealBot_SecurePanel.VERSION = "v187-flat-deadlock-fix"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -2607,7 +2607,13 @@ local function UpdaterTick(self, elapsed)
     -- the value at the initial size).
     for _, a in ipairs(activeHeaders) do
         if a.entry.kind == "all" then
-            local gs = (a.count > 0) and a.count or groupSize
+            -- Use the ACTUAL roster size (groupSize), NEVER a.count (the number of
+            -- bars currently shown). a.count is itself capped by unitsPerColumn, so
+            -- feeding it back here deadlocks the capacity at whatever it started at
+            -- (e.g. 2x2=4) and the last token -- often the player's own raidN --
+            -- never gets a slot. This is exactly the deadlock the comment above
+            -- warns against; groupSize counts existing raidN tokens (or party+1).
+            local gs = groupSize
             local desiredUpc = math.max(1, math.ceil(gs / math.max(1, dims.cols)))
             if safe and a.h:GetAttribute("unitsPerColumn") ~= desiredUpc then
                 a.h:SetAttribute("unitsPerColumn", desiredUpc)
