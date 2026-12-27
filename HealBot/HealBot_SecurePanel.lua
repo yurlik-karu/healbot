@@ -70,6 +70,7 @@ local overlayPet = {}     -- tainted click buttons over pet children, keyed by c
 -- keep the same unit then, so we must force a rebind. We rebind over a few
 -- ticks so we run AFTER the classic updater clears the shared cache.
 local rebindCountdown = 0
+local lastBonusOffset = nil   -- action-test: rebind when the bonus bar offset changes (sitting in an NPC)
 local lastSpec = nil
 local lastPosKey = nil
 -- Bumped on every talent-spec switch and added to each button's id, so the id
@@ -2650,6 +2651,18 @@ local function UpdaterTick(self, elapsed)
     -- closes while still locked down and the buttons never pick up the new spec's
     -- spells until a /reload.
     if rebindCountdown > 0 and safe then rebindCountdown = rebindCountdown - 1 end
+    -- Action test: the bonus-bar slot numbers depend on GetBonusBarOffset(), which
+    -- changes when the player sits in (or exits) an NPC. When the offset changes
+    -- while the test is active and it is safe to rebind, reopen the rebind window
+    -- so BindClicks recomputes the abs slot ids for the new offset.
+    if HealBot_SecurePanel.ACTIONTEST and safe then
+        local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+        if lastBonusOffset ~= off then
+            lastBonusOffset = off
+            rebindEpoch = rebindEpoch + 100
+            rebindCountdown = 5
+        end
+    end
     -- NOTE: UpdateTooltip is driven every frame by the guard below, not here
     -- (the 0.1s sampling here caught the mouse-focus blip and blanked the tip).
 end
@@ -3039,6 +3052,13 @@ local function spTryAutoEnable()
 end
 spInit:SetScript("OnEvent", function(self, event)
     if event == "VARIABLES_LOADED" then
+        -- Restore the persisted action-cast test so it survives /reload and a
+        -- combat relog. BindClicks reads ACTIONTEST at bind time, and the binds
+        -- run in the lockdown-off window below, so restoring it here (before any
+        -- roster binding) makes it apply exactly like the normal binds.
+        if HealBot_Globals and HealBot_Globals.HBSD_ACTIONTEST then
+            HealBot_SecurePanel.ACTIONTEST = HealBot_Globals.HBSD_ACTIONTEST
+        end
         -- Enable SYNCHRONOUSLY, right now. At VARIABLES_LOADED the combat
         -- lockdown is not yet engaged (this is the same moment HealBot binds
         -- its own buttons), so our secure children can be created and given
@@ -3103,6 +3123,10 @@ SlashCmdList["HBSECACT"] = function(msg)
     local n = tonumber((tostring(msg):gsub("%s", "")))
     if n == nil then n = 5 end
     HealBot_SecurePanel.ACTIONTEST = (n > 0) and n or nil
+    -- Persist so the test survives a /reload (and a combat relog): it is restored
+    -- at VARIABLES_LOADED and applied in the same lockdown-off window as the
+    -- normal binds.
+    if HealBot_Globals then HealBot_Globals.HBSD_ACTIONTEST = HealBot_SecurePanel.ACTIONTEST end
     if HealBot_SecurePanel.ACTIONTEST then
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
             "|cffff8800[HBSP act-test]|r ON: ALT-M1..M%d -> bonus slots 1..%d (offset=%d). Force-rebinding.",
