@@ -72,6 +72,13 @@ local overlayPet = {}     -- tainted click buttons over pet children, keyed by c
 local rebindCountdown = 0
 local lastSpec = nil
 local lastPosKey = nil
+-- Bumped on every talent-spec switch and added to each button's id, so the id
+-- (and therefore HealBot's hbAttribsMinReset cache key) is FRESH after a spec
+-- change. Without this, SetAllButtonAttribs sees the cache entry still true from
+-- the PREVIOUS spec's bind and skips rewriting the attributes -- the buttons keep
+-- firing the old spec's spells (e.g. M5 still runs the old spec's "assign main
+-- assist" macro) even though the tooltip already shows the new spec's spells.
+local rebindEpoch = 0
 local lastSkin = nil
 local lastUpc = nil
 local lastLayoutKey = nil
@@ -1102,8 +1109,10 @@ BindClicks = function(secureBtn, index)
     if not unit then return end
 
     -- High id base so HealBot's shared attribute-reset cache (keyed by button.id)
-    -- never collides with the classic panel's buttons (ids 1..56).
-    secureBtn.id = 1000 + index
+    -- never collides with the classic panel's buttons (ids 1..56). rebindEpoch is
+    -- added so a spec switch gives every button a fresh id, forcing HealBot to
+    -- rewrite its attributes instead of skipping on the stale cache entry.
+    secureBtn.id = 1000 + index + rebindEpoch
     secureBtn.unit = unit
 
     -- Register the same mouse buttons the classic panel uses, so every bind
@@ -2388,6 +2397,7 @@ local function UpdaterTick(self, elapsed)
     local curSpec = HealBot_Config and HealBot_Config.CurrentSpec
     if lastSpec and curSpec and curSpec ~= lastSpec then
         rebindCountdown = 5
+        rebindEpoch = rebindEpoch + 100   -- fresh id base -> fresh cache key
     end
     lastSpec = curSpec
     -- Detect a skin change: bar size / columns / spacing differ, so re-apply the
