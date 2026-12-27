@@ -981,8 +981,20 @@ SyncIcons = function(vb, unit)
     -- so scan both HARMFUL and HELPFUL there.
     if HBSD_IsPetToken(unit) or HBSD_IsVehicleUnit(unit) then
         local auras = HBSD_IsPossessing() and HBSD_ScanAllAuras(unit) or HBSD_ScanHarmfulAuras(unit)
-        lastIconDbg = string.format("direct auras=%d unit=%s", #auras, unit)
-        LayoutIcons(vb, auras, unit)
+        -- Split into the SAME two zones the normal (non-possession) panel uses:
+        -- harmful auras go to the LEFT debuff row (vb.dispellables, drawn by
+        -- RenderDispellables) and helpful buffs to the RIGHT HoT row (LayoutIcons).
+        -- Previously everything was dumped into the single buff row, so a debuff
+        -- (e.g. Frostbite/Примерзание) looked like a buff.
+        local buffs, debuffs = {}, {}
+        for i = 1, #auras do
+            local a = auras[i]
+            if a.harmful then debuffs[#debuffs + 1] = a
+            else buffs[#buffs + 1] = a end
+        end
+        vb.dispellables = debuffs
+        lastIconDbg = string.format("direct buffs=%d debuffs=%d unit=%s", #buffs, #debuffs, unit)
+        LayoutIcons(vb, buffs, unit)
         return
     end
 

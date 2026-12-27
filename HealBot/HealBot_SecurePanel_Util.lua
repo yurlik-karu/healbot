@@ -387,7 +387,7 @@ function HBSD.ScanAllAuras(unit)
     for name, e in pairs(byName) do
         if e.tex and e.tex ~= "" then
             local sec = e.expTime and math.floor(e.expTime - now) or -1
-            out[#out + 1] = { tex = e.tex, name = name, sec = sec, count = e.count or 1 }
+            out[#out + 1] = { tex = e.tex, name = name, sec = sec, count = e.count or 1, harmful = e.harmful }
         end
     end
     return out
