@@ -2696,6 +2696,20 @@ function HealBot_SecurePanel_HookActionShow()
         if enabled then return end
         if orig then orig(self) end
     end
+    -- Live re-bind on config change. HealBot calls SetAllAttribs (its canonical
+    -- "re-bind everything" signal, which sets HealBot_ResetAttribs so the classic
+    -- panel rewrites its buttons) whenever the user edits a bind in the options.
+    -- Our BindClicks caches per-unit and would otherwise skip, so the classic
+    -- panel picked up new binds immediately while ours needed a /reload. Open the
+    -- rebind window here so the next safe updater tick rewrites every button.
+    if HealBot_Action_SetAllAttribs and not HealBot_SecurePanel._rebindHooked then
+        HealBot_SecurePanel._rebindHooked = true
+        hooksecurefunc("HealBot_Action_SetAllAttribs", function()
+            if not enabled then return end
+            rebindEpoch = rebindEpoch + 100   -- fresh id -> fresh HealBot cache key
+            rebindCountdown = 5
+        end)
+    end
 end
 local guard = CreateFrame("Frame")
 local classicHideCount = 0
