@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v202-cast-target-green-highlight"
+HealBot_SecurePanel.VERSION = "v203-cast-highlight-at-start"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -54,13 +54,13 @@ local MAX = 40
 -- so a mis-aimed cast (the bug we hunt) is visible at a glance.
 local CAST_HL_DUR = 1.6
 local castHL = {}          -- [guid] = expiry time (GetTime()+CAST_HL_DUR)
--- Combat-log object flags (standard WoW globals). AFFILIATION_* tells us the
--- destination is one of my group; MINE tells us the source is me (or my
--- possessed NPC, which carries the same MINE affiliation).
+-- Combat-log object flags (standard WoW globals). We no longer gate the
+-- highlight on these: at SPELL_CAST_START the destination's flags aren't
+-- populated yet (which is why the border only appeared at cast END), so we match
+-- "my cast" by srcGUID == my player GUID instead (UnitGUID("player") returns the
+-- NPC's GUID while possessing, so it covers the minigame too). The destination
+-- needs no flag check: hostile GUIDs simply never match a (friendly) bar.
 local CAST_HL_MINE = COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000100
-local CAST_HL_AFF = (COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000100)
-    + (COMBATLOG_OBJECT_AFFILIATION_PARTY or 0x00000200)
-    + (COMBATLOG_OBJECT_AFFILIATION_RAID or 0x00000400)
 local castHLSub = {
     SPELL_CAST_START = true, SPELL_CAST_SUCCESS = true,
     SPELL_HEAL = true, SPELL_PERIODIC_HEAL = true, RANGE_HEAL = true,
@@ -3182,11 +3182,13 @@ castHLFrame:SetScript("OnEvent", function(self, event, hideCaster, subevent,
         srcGUID, srcName, srcFlags, destGUID, destName, destFlags, spellID, spellName)
     if not enabled then return end
     if not castHLSub[subevent] then return end
-    if not (srcFlags and bit.band(srcFlags, CAST_HL_MINE) ~= 0) then return end
     if not destGUID then return end
-    -- Only highlight friendly destinations (the panel only shows friendlies, so
-    -- this just avoids pointless map entries for damage/CC on enemies).
-    if not (destFlags and bit.band(destFlags, CAST_HL_AFF) ~= 0) then return end
+    -- Source must be mine (player, or a possessed NPC -- both carry the MINE
+    -- affiliation flag). We do NOT check destFlags: at SPELL_CAST_START the
+    -- destination's flags can be empty, which would delay the border until the
+    -- cast finished. A hostile destGUID simply never matches a friendly bar, so
+    -- the (friendly-only) bar lookup is the real filter.
+    if not (srcFlags and bit.band(srcFlags, CAST_HL_MINE) ~= 0) then return end
     castHL[destGUID] = GetTime() + CAST_HL_DUR
 end)
 
