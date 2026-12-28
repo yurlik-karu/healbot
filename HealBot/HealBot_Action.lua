@@ -2019,25 +2019,26 @@ function HealBot_Action_SetButtonAttrib(button,bbutton,bkey,status,j)
         if strsub(sName,1,5)=="@slot" then
             local slotNo = tonumber(strsub(sName,6))
             if slotNo then
-                -- SPELL-NAME path: resolve the bonus slot's spell NAME and cast via
-                -- type="spell" -> CastSpellByName(name, unit), which casts on the
-                -- CLICKED BAR's unit (hover, no target needed) and never touches the
-                -- real target. During possession the minigame grants the NPC's spells
-                -- to the player's book, so the name resolves. CAVEAT: on a class that
-                -- ALSO knows a same-named spell (shaman's Earth Shield vs the NPC's),
-                -- CastSpellByName picks the PLAYER's version -> wrong spell. (The
-                -- type=action path avoids that but can only cast on the current
-                -- target, not on hover.)
+                -- Resolve the bonus slot to its REAL spell. Prefer the numeric
+                -- spellID -> type="spell" with a number -> CastSpellByID(id, unit):
+                -- casts the NPC's EXACT spell on the CLICKED BAR's unit (hover, no
+                -- target change). Casting by ID fixes the shaman, whose own same-
+                -- named spells (Earth Shield etc.) otherwise hijacked the name path.
+                -- Falls back to the name (CastSpellByName) if no id resolved, then to
+                -- type="action" (UseAction, casts on current target) if neither.
                 local resolver = HealBot_SecurePanel and HealBot_SecurePanel.BonusSlotSpell
-                local spName = resolver and resolver(slotNo)
-                if spName then
+                local sp = resolver and resolver(slotNo)
+                local spID = (type(sp)=="table" and sp.id) or nil
+                local spName = (type(sp)=="table" and sp.name) or (type(sp)=="string" and sp) or nil
+                local castVal = spID or spName
+                if castVal then
                     button:SetAttribute(HB_prefix.."type"..j, "spell");
-                    button:SetAttribute(HB_prefix.."spell"..j, spName);
+                    button:SetAttribute(HB_prefix.."spell"..j, castVal);
                     button:SetAttribute(HB_prefix.."action"..j, nil);
                     button:SetAttribute(HB_prefix.."macrotext"..j, nil);
                     button:SetAttribute(HB_prefix.."helpbutton"..j, "heal"..j);
                     button:SetAttribute(HB_prefix.."type-heal"..j, "spell");
-                    button:SetAttribute(HB_prefix.."spell-heal"..j, spName);
+                    button:SetAttribute(HB_prefix.."spell-heal"..j, castVal);
                     button:SetAttribute(HB_prefix.."action-heal"..j, nil);
                     button:SetAttribute(HB_prefix.."macrotext-heal"..j, nil);
                 else
