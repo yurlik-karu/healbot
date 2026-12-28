@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v201-target-anchor-empty-petheader"
+HealBot_SecurePanel.VERSION = "v202-cast-target-green-highlight"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -46,6 +46,25 @@ local tailAnchor = nil    -- tainted frame the pet header anchors to (the tail c
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
+-- Green "who did the heal actually land on" highlight. We watch the combat log
+-- and, when the player (or a possessed NPC, which carries the MINE affiliation
+-- flag) casts at a friendly unit, mark that destination's GUID so its bar gets a
+-- green border for a moment. Because it reads the combat log's DESTINATION, it
+-- shows the unit the spell REALLY flew to -- independent of the mouse cursor --
+-- so a mis-aimed cast (the bug we hunt) is visible at a glance.
+local CAST_HL_DUR = 1.6
+local castHL = {}          -- [guid] = expiry time (GetTime()+CAST_HL_DUR)
+-- Combat-log object flags (standard WoW globals). AFFILIATION_* tells us the
+-- destination is one of my group; MINE tells us the source is me (or my
+-- possessed NPC, which carries the same MINE affiliation).
+local CAST_HL_MINE = COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000100
+local CAST_HL_AFF = (COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000100)
+    + (COMBATLOG_OBJECT_AFFILIATION_PARTY or 0x00000200)
+    + (COMBATLOG_OBJECT_AFFILIATION_RAID or 0x00000400)
+local castHLSub = {
+    SPELL_CAST_START = true, SPELL_CAST_SUCCESS = true,
+    SPELL_HEAL = true, SPELL_PERIODIC_HEAL = true, RANGE_HEAL = true,
+}
 -- Plan A (tainted overlay): the SecureGroupHeader children are PROTECTED, so
 -- their click binds cannot be updated when the roster reflows mid-combat (a bar
 -- re-pointed from raid10 to raid15 keeps its old bind -> stale heals). Classic
@@ -625,6 +644,7 @@ local function SyncVisual(vb, secureBtn)
     local rawUnit = unit
     unit = HBSD_DisplayUnit(unit)
     vb._unit = unit
+    vb._guid = (UnitGUID and UnitGUID(unit)) or nil
     vb:Show()
     vb:SetAlpha(1)
 
@@ -1732,12 +1752,37 @@ local function CreateFrames()
         local phase = (pulseT % 1.2) / 1.2
         local a = phase < 0.5 and (phase * 2) or (2 - phase * 2)
         local bright = 0.35 + 0.65 * a
+        local now = GetTime()
         local function pulse(v)
-            if v and v.isEnemy and v:IsShown() then
+            if not (v and v:IsShown()) then return end
+            local exp = v._guid and castHL[v._guid]
+            if exp then
+                if exp >= now then
+                    -- Green "heal landed here" border, solid so it reads clearly.
+                    v:SetBackdropBorderColor(0.1, 1, 0.15, 1)
+                    v._castHL = true
+                    return
+                else
+                    castHL[v._guid] = nil
+                end
+            end
+            if v.isEnemy then
                 v:SetBackdropBorderColor(1, 0.1, 0.1, bright)
+            elseif v._castHL then
+                -- Highlight just expired: restore the normal border now (SyncVisual
+                -- only runs on a refresh tick, which may lag behind).
+                v._castHL = nil
+                if UnitExists("focus") and UnitIsUnit(v._unit, "focus") then
+                    v:SetBackdropBorderColor(1, 0.82, 0)
+                elseif UnitExists("target") and UnitIsUnit(v._unit, "target") then
+                    v:SetBackdropBorderColor(1, 1, 0)
+                else
+                    v:SetBackdropBorderColor(0, 0, 0, 1)
+                end
             end
         end
         for i = 1, MAX do pulse(visual.vb[i]) end
+        if visual.petvb then for i = 1, MAX do pulse(visual.petvb[i]) end end
         pulse(visual.targetVB)
     end)
 
@@ -3122,6 +3167,27 @@ resLog:SetScript("OnEvent", function(self, event, hideCaster, subevent,
     if not RES_SPELL_IDS[spellID] then return end
     if not destGUID then return end
     ownRes[destGUID] = GetTime() + 6
+end)
+
+-- Green "heal landed here" highlight. Mirrors resLog's combat-log signature for
+-- this client: (event, hideCaster, subevent, srcGUID, srcName, srcFlags,
+-- destGUID, destName, destFlags, spellID, spellName). When a cast whose SOURCE is
+-- mine (the player, or a possessed NPC -- both carry the MINE affiliation flag)
+-- has a friendly destination, mark that destination's GUID so its bar flashes
+-- green. The destination comes from the log, so it reflects the unit the spell
+-- really hit, not the mouseover -- which is exactly what exposes a mis-aimed cast.
+local castHLFrame = CreateFrame("Frame")
+castHLFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+castHLFrame:SetScript("OnEvent", function(self, event, hideCaster, subevent,
+        srcGUID, srcName, srcFlags, destGUID, destName, destFlags, spellID, spellName)
+    if not enabled then return end
+    if not castHLSub[subevent] then return end
+    if not (srcFlags and bit.band(srcFlags, CAST_HL_MINE) ~= 0) then return end
+    if not destGUID then return end
+    -- Only highlight friendly destinations (the panel only shows friendlies, so
+    -- this just avoids pointless map entries for damage/CC on enemies).
+    if not (destFlags and bit.band(destFlags, CAST_HL_AFF) ~= 0) then return end
+    castHL[destGUID] = GetTime() + CAST_HL_DUR
 end)
 
 -- Auto-enable on login. The SecurePanel is the default panel now; the classic
