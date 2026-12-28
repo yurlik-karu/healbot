@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v203-cast-highlight-at-start"
+HealBot_SecurePanel.VERSION = "v205-safe-child-size-pcall"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -52,7 +52,7 @@ local MAX = 40
 -- green border for a moment. Because it reads the combat log's DESTINATION, it
 -- shows the unit the spell REALLY flew to -- independent of the mouse cursor --
 -- so a mis-aimed cast (the bug we hunt) is visible at a glance.
-local CAST_HL_DUR = 1.6
+local CAST_HL_DUR = 0.5
 local castHL = {}          -- [guid] = expiry time (GetTime()+CAST_HL_DUR)
 -- Combat-log object flags (standard WoW globals). We no longer gate the
 -- highlight on these: at SPELL_CAST_START the destination's flags aren't
@@ -671,9 +671,12 @@ local function SyncVisual(vb, secureBtn)
     vb.isEnemy = (UnitExists and UnitIsEnemy and UnitIsEnemy("player", unit)) and true or false
 
     -- Border: focus (gold) / target (yellow) / none (black). Enemies get their
-    -- border from the pulse, so leave it here.
-    if vb.isEnemy then
-        -- handled by PulseEnemyBorders
+    -- border from the pulse, so leave it here. While a green cast-highlight is
+    -- active, leave the border to the OnUpdate painter -- otherwise this refresh
+    -- would overwrite it back to black and the two would fight (visible flicker).
+    local hlActive = vb._guid and castHL[vb._guid] and castHL[vb._guid] >= GetTime()
+    if vb.isEnemy or hlActive then
+        -- handled by PulseEnemyBorders / the cast-highlight painter
     elseif UnitExists("focus") and UnitIsUnit(unit, "focus") then
         vb:SetBackdropBorderColor(1, 0.82, 0)
     elseif UnitExists("target") and UnitIsUnit(unit, "target") then
@@ -1280,8 +1283,21 @@ end
 -- the child). Children are sized from the tainted side with SetWidth/SetHeight,
 -- which are not protected calls.
 -- Read the current skin's bar dimensions / layout, with safe fallbacks.
-local function SkinDims()
-    local cfg = Healbot_Config_Skins
+-- Size a secure header child from the tainted side. SetWidth/SetHeight are
+-- PROTECTED on a secure button; the `safe` (not InCombatLockdown) guard covers
+-- the normal case, but on this client a freshly (re)configured header child can
+-- still be protected even when InCombatLockdown() reports false -- e.g. right
+-- after a roster/zone transition while running -- which raised a protected-call
+-- error. pcall makes the rare protected call fail silently; the child is already
+-- sized by the secure initialConfigFunction at creation, so a skipped resize is
+-- cosmetic and retried next safe tick.
+local function SafeSizeChild(b, w, h)
+    if not b then return end
+    local ok = pcall(function() b:SetWidth(w); b:SetHeight(h) end)
+    return ok
+end
+
+local function SkinDims()    local cfg = Healbot_Config_Skins
     local sk = cfg and cfg.Current_Skin
     local function get(k, dflt)
         if cfg and cfg[k] and cfg[k][sk] ~= nil then return cfg[k][sk] end
@@ -2329,8 +2345,7 @@ local function UpdateTargetCell(dims, safe)
         return false
     end
     if safe and (targetBtn:GetWidth() ~= dims.w or targetBtn:GetHeight() ~= dims.h) then
-        targetBtn:SetWidth(dims.w)
-        targetBtn:SetHeight(dims.h)
+        SafeSizeChild(targetBtn, dims.w, dims.h)
     end
     if safe then BindClicks(targetBtn, 60); ApplyResBind(targetBtn) end
     -- Honor the skin's ShowHeader mode: no labels when headers are off.
@@ -2418,7 +2433,7 @@ local function UpdatePets(dims, safe, groupGUIDs)
             if b and b:IsShown() and not dup then
             n = n + 1
             if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
-                b:SetWidth(dims.w); b:SetHeight(dims.h)
+                SafeSizeChild(b, dims.w, dims.h)
             end
             if USE_OVERLAY then
                 SyncOverlay(GetOverlayButton(overlayPet, i), b, 5200 + i)
@@ -2617,9 +2632,9 @@ local function UpdaterTick(self, elapsed)
                 -- the skin. SetWidth/SetHeight are PROTECTED on a secure button,
                 -- so this must only run out of combat (guarded by `safe`).
                 if safe and (b:GetWidth() ~= dims.w or b:GetHeight() ~= dims.h) then
-                    b:SetWidth(dims.w)
-                    b:SetHeight(dims.h)
-                    needRelayout = true
+                    if SafeSizeChild(b, dims.w, dims.h) then
+                        needRelayout = true
+                    end
                 end
                 -- Ensure the vehicle remap is set on children that existed before
                 -- this feature (initialConfigFunction only fires for NEW children).
@@ -3172,10 +3187,10 @@ end)
 -- Green "heal landed here" highlight. Mirrors resLog's combat-log signature for
 -- this client: (event, hideCaster, subevent, srcGUID, srcName, srcFlags,
 -- destGUID, destName, destFlags, spellID, spellName). When a cast whose SOURCE is
--- mine (the player, or a possessed NPC -- both carry the MINE affiliation flag)
--- has a friendly destination, mark that destination's GUID so its bar flashes
--- green. The destination comes from the log, so it reflects the unit the spell
--- really hit, not the mouseover -- which is exactly what exposes a mis-aimed cast.
+-- me marks its destination GUID, that bar flashes green. The destination comes
+-- from the log (SPELL_CAST_START carries it -- see resLog), so it reflects the
+-- unit the spell is REALLY aimed at, at cast start, not the mouseover -- exactly
+-- what exposes a mis-aimed cast.
 local castHLFrame = CreateFrame("Frame")
 castHLFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 castHLFrame:SetScript("OnEvent", function(self, event, hideCaster, subevent,
@@ -3183,12 +3198,13 @@ castHLFrame:SetScript("OnEvent", function(self, event, hideCaster, subevent,
     if not enabled then return end
     if not castHLSub[subevent] then return end
     if not destGUID then return end
-    -- Source must be mine (player, or a possessed NPC -- both carry the MINE
-    -- affiliation flag). We do NOT check destFlags: at SPELL_CAST_START the
-    -- destination's flags can be empty, which would delay the border until the
-    -- cast finished. A hostile destGUID simply never matches a friendly bar, so
-    -- the (friendly-only) bar lookup is the real filter.
-    if not (srcFlags and bit.band(srcFlags, CAST_HL_MINE) ~= 0) then return end
+    -- Source must be me. We compare srcGUID to my player GUID rather than the
+    -- MINE srcFlags bit: on this client srcFlags is EMPTY at SPELL_CAST_START
+    -- (only populated by SUCCESS/HEAL), which is why the v202/v203 border only
+    -- appeared at cast END. UnitGUID("player") returns the NPC's GUID while
+    -- possessing, so the minigame's casts match too. A hostile destGUID never
+    -- matches a friendly bar, so the friendly-only bar lookup is the real filter.
+    if not (srcGUID and srcGUID == UnitGUID("player")) then return end
     castHL[destGUID] = GetTime() + CAST_HL_DUR
 end)
 
