@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v196-remove-hbsecact"
+HealBot_SecurePanel.VERSION = "v197-target-rides-petheader"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1595,21 +1595,25 @@ function PositionTailAnchor(petCount, showTarget)
     end
     tailAnchor:ClearAllPoints()
     tailAnchor:SetPoint("TOPLEFT", fh, "TOPLEFT", tailX, firstBarDy)
-    -- Anchor the target at the TOP of the tail column, shifted DOWN only by the
-    -- real pets-column height when pets are actually shown. Do NOT anchor to
-    -- petHeader:BOTTOMLEFT -- a hidden petHeader keeps its LAST height (e.g. tall
-    -- from pets that existed before the minigame), so BOTTOMLEFT stays far below
-    -- and the target floats down the screen. petHeader is anchored to tailAnchor
-    -- TOPLEFT at 0,0, so tailAnchor TOP is exactly the first pet's top; the target
-    -- sits below the pets' true height (petCount rows) plus the label gap. The
-    -- target is a secure button, so this runs only out of combat (guarded above).
+    -- Target placement. targetBtn is a SECURE button, so its SetPoint is frozen
+    -- during combat -- whatever anchor we set out of combat must survive the
+    -- fight on its own. The pet header is a SECURE GROUP HEADER whose frame
+    -- Blizzard resizes itself as pets appear/disappear (even mid-combat). So when
+    -- pets are shown, anchor the target to petHeader:BOTTOMLEFT: it then rides the
+    -- reflowing pets column automatically, and a pet that spawns in combat no
+    -- longer overlaps the target (the flat-mode "pet climbs onto the target" bug).
+    -- When NO pets are shown we must NOT use petHeader:BOTTOMLEFT -- a hidden
+    -- header keeps its LAST height (e.g. tall from a previous minigame), so the
+    -- target would float far down. In that case anchor to tailAnchor TOP (which
+    -- is exactly the first pet row's position, so the target starts at the top of
+    -- the tail column). petHeader is anchored to tailAnchor TOPLEFT at 0,0.
     if targetBtn then
-        local down = 0
-        if petCount and petCount > 0 then
-            down = petCount * d.h + (petCount - 1) * d.rspace + (14 + 2)
-        end
         targetBtn:ClearAllPoints()
-        targetBtn:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, -down)
+        if petHeader and petHeader:IsShown() then
+            targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, -(14 + 2))
+        else
+            targetBtn:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, 0)
+        end
     end
 end
 
