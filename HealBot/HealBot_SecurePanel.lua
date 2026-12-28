@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v205-safe-child-size-pcall"
+HealBot_SecurePanel.VERSION = "v206-cast-lighten-by-name+raid-markers"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -46,25 +46,13 @@ local tailAnchor = nil    -- tainted frame the pet header anchors to (the tail c
 local focusBtn = nil      -- standalone secure button bound to unit="focus"
 local enabled = false
 local MAX = 40
--- Green "who did the heal actually land on" highlight. We watch the combat log
--- and, when the player (or a possessed NPC, which carries the MINE affiliation
--- flag) casts at a friendly unit, mark that destination's GUID so its bar gets a
--- green border for a moment. Because it reads the combat log's DESTINATION, it
--- shows the unit the spell REALLY flew to -- independent of the mouse cursor --
--- so a mis-aimed cast (the bug we hunt) is visible at a glance.
-local CAST_HL_DUR = 0.5
-local castHL = {}          -- [guid] = expiry time (GetTime()+CAST_HL_DUR)
--- Combat-log object flags (standard WoW globals). We no longer gate the
--- highlight on these: at SPELL_CAST_START the destination's flags aren't
--- populated yet (which is why the border only appeared at cast END), so we match
--- "my cast" by srcGUID == my player GUID instead (UnitGUID("player") returns the
--- NPC's GUID while possessing, so it covers the minigame too). The destination
--- needs no flag check: hostile GUIDs simply never match a (friendly) bar.
-local CAST_HL_MINE = COMBATLOG_OBJECT_AFFILIATION_MINE or 0x00000100
-local castHLSub = {
-    SPELL_CAST_START = true, SPELL_CAST_SUCCESS = true,
-    SPELL_HEAL = true, SPELL_PERIODIC_HEAL = true, RANGE_HEAL = true,
-}
+-- Classic-style cast highlight: the name of the unit I'm currently casting on.
+-- Set by UNIT_SPELLCAST_SENT (fires at cast start) and cleared on STOP/FAILED/
+-- INTERRUPTED. SyncVisual lightens the bar whose name matches, so the target
+-- reads slightly lighter for the whole cast -- exactly like the classic panel.
+-- Declared here (before SyncVisual) so it is an upvalue there; the event frame
+-- that drives it is created near the bottom of the file.
+local castTargetName = nil
 -- Plan A (tainted overlay): the SecureGroupHeader children are PROTECTED, so
 -- their click binds cannot be updated when the roster reflows mid-combat (a bar
 -- re-pointed from raid10 to raid15 keeps its old bind -> stale heals). Classic
@@ -167,6 +155,31 @@ local ClassIconCoord = {
     HUNTER = {2,1}, SHAMAN = {2,2}, PRIEST = {2,3}, WARLOCK = {2,4},
     PALADIN = {3,1}, DEATHKNIGHT = {3,2}, DEFAULT = {4,4},
 }
+
+-- Raid target marker (метка) textures, same files the classic panel uses.
+local RaidTargetTextures = {
+    "Interface\\AddOns\\HealBot\\Images\\Star.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Circle.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Diamond.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Triangle.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Moon.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Square.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Cross.tga",
+    "Interface\\AddOns\\HealBot\\Images\\Skull.tga",
+}
+-- Per-marker on/off skin toggles (mirrors HealBot_RaidTargetChecked). Returns the
+-- marker texture path if this marker index is enabled in the current skin, else nil.
+local function RaidTargetTexFor(iconID)
+    if not iconID or iconID < 1 or iconID > 8 then return nil end
+    local cfg = Healbot_Config_Skins
+    if not cfg then return nil end
+    if cfg.ShowRaidIcon[cfg.Current_Skin] ~= 1 then return nil end
+    local keys = { "ShowRaidIconStar","ShowRaidIconCircle","ShowRaidIconDiamond","ShowRaidIconTriangle",
+                   "ShowRaidIconMoon","ShowRaidIconSquare","ShowRaidIconCross","ShowRaidIconSkull" }
+    local k = keys[iconID]
+    if k and cfg[k] and cfg[k][cfg.Current_Skin] == 1 then return RaidTargetTextures[iconID] end
+    return nil
+end
 
 -- One visual button: pure display, mouse disabled so the secure button gets
 -- the click. Built once per slot and reused.
@@ -671,12 +684,9 @@ local function SyncVisual(vb, secureBtn)
     vb.isEnemy = (UnitExists and UnitIsEnemy and UnitIsEnemy("player", unit)) and true or false
 
     -- Border: focus (gold) / target (yellow) / none (black). Enemies get their
-    -- border from the pulse, so leave it here. While a green cast-highlight is
-    -- active, leave the border to the OnUpdate painter -- otherwise this refresh
-    -- would overwrite it back to black and the two would fight (visible flicker).
-    local hlActive = vb._guid and castHL[vb._guid] and castHL[vb._guid] >= GetTime()
-    if vb.isEnemy or hlActive then
-        -- handled by PulseEnemyBorders / the cast-highlight painter
+    -- border from the pulse, so leave it here.
+    if vb.isEnemy then
+        -- handled by PulseEnemyBorders
     elseif UnitExists("focus") and UnitIsUnit(unit, "focus") then
         vb:SetBackdropBorderColor(1, 0.82, 0)
     elseif UnitExists("target") and UnitIsUnit(unit, "target") then
@@ -685,22 +695,37 @@ local function SyncVisual(vb, secureBtn)
         vb:SetBackdropBorderColor(0, 0, 0, 1)
     end
 
-    -- Class icon, gated by the same skin option as the classic bar.
+    -- Left icon slot: a raid target marker (метка) takes priority over the class
+    -- icon -- same position and size, so it works whether the class icon is on
+    -- (marker replaces it) or off (marker sits just before the name). Mirrors the
+    -- classic panel, which reuses the class-icon slot for the marker.
     local showClass = Healbot_Config_Skins
         and Healbot_Config_Skins.ShowClassOnBar[Healbot_Config_Skins.Current_Skin] == 1
         and Healbot_Config_Skins.ShowClassType[Healbot_Config_Skins.Current_Skin] == 1
     local _, cls = UnitClass(unit)
     local nmLeft = 4
-    if showClass and cls then
+    local _, fsize = vb.nm:GetFont()
+    local iconSize = math.floor((fsize or 12) + 0.5)
+    if iconSize < 8 then iconSize = 8 end
+    local markerTex = RaidTargetTexFor(GetRaidTargetIndex and GetRaidTargetIndex(unit))
+    if markerTex then
+        vb.ci:SetTexture(markerTex)
+        vb.ci:SetTexCoord(0, 1, 0, 1)
+        vb.ci:SetWidth(iconSize); vb.ci:SetHeight(iconSize)
+        vb.ci:Show()
+        vb.ci:ClearAllPoints()
+        vb.ci:SetPoint("TOPLEFT", vb, "TOPLEFT", 2, -2)
+        vb.nm:ClearAllPoints()
+        nmLeft = iconSize + 4
+        vb.nm:SetPoint("TOPLEFT", vb, "TOPLEFT", nmLeft, -2)
+    elseif showClass and cls then
+        vb.ci:SetTexture("Interface\\AddOns\\HealBot\\Images\\icon_class.tga")
         local coord = ClassIconCoord[cls] or ClassIconCoord.DEFAULT
         local col, row = coord[1], coord[2]
         vb.ci:SetTexCoord((row-1)*0.25, row*0.25, (col-1)*0.25, col*0.25)
         -- Scale the class icon to the name text's font height so it never
         -- overhangs into the bottom debuff row. (When font settings get wired
         -- up later, the icon will follow the chosen text size automatically.)
-        local _, fsize = vb.nm:GetFont()
-        local iconSize = math.floor((fsize or 12) + 0.5)
-        if iconSize < 8 then iconSize = 8 end
         vb.ci:SetWidth(iconSize); vb.ci:SetHeight(iconSize)
         vb.ci:Show()
         vb.ci:ClearAllPoints()
@@ -819,6 +844,15 @@ local function SyncVisual(vb, secureBtn)
     if #dispellables > 0 and HealBot_Config and HealBot_Config.CDCshownHB == 1 then
         local dr, dg, db = DispelBarColor(firstType)
         if dr then vb.hb:SetStatusBarColor(dr, dg, db, 0.85) end
+    end
+
+    -- Cast highlight (classic look): the unit I'm currently casting on reads
+    -- slightly LIGHTER for the whole cast. Blend the current fill toward white
+    -- while this bar's name matches the cast target (set by UNIT_SPELLCAST_SENT,
+    -- cleared on STOP/FAIL). Matched by name so it also works for pets/NPCs.
+    if castTargetName and vb._rawName == castTargetName then
+        local r, g, b = vb.hb:GetStatusBarColor()
+        vb.hb:SetStatusBarColor(r + (1 - r) * 0.45, g + (1 - g) * 0.45, b + (1 - b) * 0.45, 0.85)
     end
 
     -- Mana/power bar (bar3): height from bar2size, value = power %, color by
@@ -1768,33 +1802,9 @@ local function CreateFrames()
         local phase = (pulseT % 1.2) / 1.2
         local a = phase < 0.5 and (phase * 2) or (2 - phase * 2)
         local bright = 0.35 + 0.65 * a
-        local now = GetTime()
         local function pulse(v)
-            if not (v and v:IsShown()) then return end
-            local exp = v._guid and castHL[v._guid]
-            if exp then
-                if exp >= now then
-                    -- Green "heal landed here" border, solid so it reads clearly.
-                    v:SetBackdropBorderColor(0.1, 1, 0.15, 1)
-                    v._castHL = true
-                    return
-                else
-                    castHL[v._guid] = nil
-                end
-            end
-            if v.isEnemy then
+            if v and v.isEnemy and v:IsShown() then
                 v:SetBackdropBorderColor(1, 0.1, 0.1, bright)
-            elseif v._castHL then
-                -- Highlight just expired: restore the normal border now (SyncVisual
-                -- only runs on a refresh tick, which may lag behind).
-                v._castHL = nil
-                if UnitExists("focus") and UnitIsUnit(v._unit, "focus") then
-                    v:SetBackdropBorderColor(1, 0.82, 0)
-                elseif UnitExists("target") and UnitIsUnit(v._unit, "target") then
-                    v:SetBackdropBorderColor(1, 1, 0)
-                else
-                    v:SetBackdropBorderColor(0, 0, 0, 1)
-                end
             end
         end
         for i = 1, MAX do pulse(visual.vb[i]) end
@@ -3184,28 +3194,30 @@ resLog:SetScript("OnEvent", function(self, event, hideCaster, subevent,
     ownRes[destGUID] = GetTime() + 6
 end)
 
--- Green "heal landed here" highlight. Mirrors resLog's combat-log signature for
--- this client: (event, hideCaster, subevent, srcGUID, srcName, srcFlags,
--- destGUID, destName, destFlags, spellID, spellName). When a cast whose SOURCE is
--- me marks its destination GUID, that bar flashes green. The destination comes
--- from the log (SPELL_CAST_START carries it -- see resLog), so it reflects the
--- unit the spell is REALLY aimed at, at cast start, not the mouseover -- exactly
--- what exposes a mis-aimed cast.
+-- Classic-style cast highlight: when I cast a spell on a unit, that unit's bar
+-- gets slightly LIGHTER for the whole cast (from cast start until it lands),
+-- exactly like the classic HealBot panel. Driven by UNIT_SPELLCAST_SENT (fires at
+-- cast start; the 4th arg is the target's name) and cleared on STOP/FAILED/
+-- INTERRUPTED. We match the target by NAME (the event gives it directly), which
+-- avoids GUID ambiguity and also covers pets/NPCs. Instant heals fire SENT then
+-- STOP back-to-back, so their flash is brief -- same as classic.
+local castTargetName = nil
 local castHLFrame = CreateFrame("Frame")
-castHLFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
-castHLFrame:SetScript("OnEvent", function(self, event, hideCaster, subevent,
-        srcGUID, srcName, srcFlags, destGUID, destName, destFlags, spellID, spellName)
+castHLFrame:RegisterEvent("UNIT_SPELLCAST_SENT")
+castHLFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
+castHLFrame:RegisterEvent("UNIT_SPELLCAST_FAILED")
+castHLFrame:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
+castHLFrame:SetScript("OnEvent", function(self, event, unit, arg2, arg3, arg4)
     if not enabled then return end
-    if not castHLSub[subevent] then return end
-    if not destGUID then return end
-    -- Source must be me. We compare srcGUID to my player GUID rather than the
-    -- MINE srcFlags bit: on this client srcFlags is EMPTY at SPELL_CAST_START
-    -- (only populated by SUCCESS/HEAL), which is why the v202/v203 border only
-    -- appeared at cast END. UnitGUID("player") returns the NPC's GUID while
-    -- possessing, so the minigame's casts match too. A hostile destGUID never
-    -- matches a friendly bar, so the friendly-only bar lookup is the real filter.
-    if not (srcGUID and srcGUID == UnitGUID("player")) then return end
-    castHL[destGUID] = GetTime() + CAST_HL_DUR
+    if unit ~= "player" then return end
+    if event == "UNIT_SPELLCAST_SENT" then
+        -- arg4 = target name ("Name" or "Name-Realm"); strip the realm.
+        local name = arg4 and (arg4:gsub("^(.-)%-.*$", "%1")) or nil
+        castTargetName = (name and name ~= "") and name or nil
+    else
+        -- STOP/FAILED/INTERRUPTED: the cast ended, drop the highlight.
+        castTargetName = nil
+    end
 end)
 
 -- Auto-enable on login. The SecurePanel is the default panel now; the classic
