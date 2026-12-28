@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v198-slotN-action-final"
+HealBot_SecurePanel.VERSION = "v199-slotN-spell-name-restore"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -80,6 +80,38 @@ local lastPosKey = nil
 -- firing the old spec's spells (e.g. M5 still runs the old spec's "assign main
 -- assist" macro) even though the tooltip already shows the new spec's spells.
 local rebindEpoch = 0
+-- @slotN -> spell resolver. Resolves a BONUS action-bar slot's SPELL NAME via the
+-- action tooltip (GameTooltip:SetAction -> TextLeft1; NOT protected, works from
+-- tainted code; this client's GetActionInfo returns nil name/id for bonus slots).
+-- Cached per (offset, slot) because the tooltip read is heavy and SetButtonAttrib
+-- runs for every button x modifier x bind. The name feeds type="spell"
+-- (CastSpellByName(name, unit)), which casts on the CLICKED BAR's unit (hover, no
+-- target needed) and never touches the real target. See HealBot_Action_SetButtonAttrib.
+local bonusSlotName = {}   -- [offset] -> { [slotNo] = name or false }
+function HealBot_SecurePanel.BonusSlotSpell(slotNo)
+    local off = (GetBonusBarOffset and GetBonusBarOffset()) or 0
+    local bySlot = bonusSlotName[off]
+    if not bySlot then bySlot = {}; bonusSlotName[off] = bySlot end
+    local cached = bySlot[slotNo]
+    if cached ~= nil then return cached end
+    local abs = slotNo + (5 + off) * 12
+    local nm = false
+    local atype, id1, subtype, spellID = (GetActionInfo and GetActionInfo(abs))
+    if subtype and subtype ~= "" then nm = subtype
+    elseif spellID and GetSpellInfo then nm = GetSpellInfo(spellID)
+    elseif id1 and atype == "spell" and GetSpellInfo then nm = GetSpellInfo(id1) end
+    if (not nm or nm == "") and GameTooltip and GameTooltip.SetAction then
+        if GameTooltip.SetOwner then GameTooltip:SetOwner(UIParent, "ANCHOR_NONE") end
+        GameTooltip:SetAction(abs)
+        local l1 = _G["GameTooltipTextLeft1"]
+        local t = (l1 and l1.GetText and l1:GetText())
+        if t and t ~= "" then nm = t end
+        GameTooltip:Hide()
+    end
+    if (not nm or nm == "") then nm = false end
+    bySlot[slotNo] = nm
+    return nm
+end
 local lastSkin = nil
 local lastUpc = nil
 local lastLayoutKey = nil
