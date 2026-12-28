@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v200-slotN-spell-by-id"
+HealBot_SecurePanel.VERSION = "v201-target-anchor-empty-petheader"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -1610,12 +1610,23 @@ function PositionTailAnchor(petCount, showTarget)
     -- the tail column). petHeader is anchored to tailAnchor TOPLEFT at 0,0.
     if targetBtn then
         targetBtn:ClearAllPoints()
-        if petHeader and petHeader:IsShown() then
+        if petHeader and petCount and petCount > 0 and petHeader:IsShown() then
             targetBtn:SetPoint("TOPLEFT", petHeader, "BOTTOMLEFT", 0, -(14 + 2))
         else
             targetBtn:SetPoint("TOPLEFT", tailAnchor, "TOPLEFT", 0, 0)
         end
     end
+end
+
+-- Count the pet header's currently-visible children. Used by the init/reload tail
+-- placement (which has no live petCount from UpdatePets) so it does not anchor the
+-- target under an empty-but-shown header and leave it floating on the header's
+-- residual height.
+local function countVisiblePets()
+    if not (petHeader and petHeader:IsShown()) then return 0 end
+    local n = 0
+    for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end
+    return n
 end
 
 -- The header pool is created once in CreateFrames; HEADERS is the pool table.
@@ -2854,7 +2865,7 @@ local function EnablePanelNow()
     -- returns early, leaving the target cell at its off-screen creation spot
     -- (the "target floating in the middle of the screen" bug). Positioning it
     -- here while the lockdown is still off fixes that; later ticks refine it.
-    PositionTailAnchor(petHeader and petHeader:IsShown() and 1 or 0, targetBtn and targetBtn:IsShown())
+    PositionTailAnchor(countVisiblePets(), targetBtn and targetBtn:IsShown())
     if Healbot_Config_Skins then Healbot_Config_Skins.SecurePanelEnabled = 1 end
     DEFAULT_CHAT_FRAME:AddMessage("|cff66bbffHealBot SecurePanel: ON|r (classic panel hidden)")
 end
@@ -3176,7 +3187,7 @@ spInit:SetScript("OnEvent", function(self, event)
         -- INTO combat leaves the target cell floating (PositionTailAnchor in the
         -- updater is combat-guarded and never runs once the lockdown is on).
         if (not locked) and n and n > 0 then
-            PositionTailAnchor(petHeader and petHeader:IsShown() and 1 or 0, targetBtn and targetBtn:IsShown())
+            PositionTailAnchor(countVisiblePets(), targetBtn and targetBtn:IsShown())
         end
         if (not locked) and n and n > 0 then self.boundOnce = true end
     end
