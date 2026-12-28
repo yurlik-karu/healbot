@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v206-cast-lighten-by-name+raid-markers"
+HealBot_SecurePanel.VERSION = "v207-cast-lighten-shadow-fix"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -3000,11 +3000,12 @@ function HealBot_SecurePanel_Diag()
     -- compare the bar's unit vs the spell it fires. The old possession/aura dump
     -- was removed -- it flooded chat and the icon issue it diagnosed is fixed.
     DEFAULT_CHAT_FRAME:AddMessage(string.format(
-        "|cffff8800[HBSP swap]|r possess=%s combat=%s headers=%d hdrShown=%s pets=%d",
+        "|cffff8800[HBSP swap]|r possess=%s combat=%s headers=%d hdrShown=%s pets=%d castTgt=%s",
         tostring(HBSD_IsPossessing()),
         tostring(InCombatLockdown and InCombatLockdown()),
         #activeHeaders, tostring(header:IsShown()),
-        (function() local n = 0; if petHeader then for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end end return n end)()))
+        (function() local n = 0; if petHeader then for i = 1, MAX do local b = petHeader:GetAttribute("child" .. i); if b and b:IsShown() then n = n + 1 end end end return n end)(),
+        tostring(castTargetName)))
     -- Roster ground-truth: each raid token's subgroup + vehicle flag. The flat
     -- header (headers OFF) filters by subgroup in 1..8; if a token's subgroup is
     -- 0 (common in pseudo-raids: BG/arena/minigame) the flat filter drops it even
@@ -3201,7 +3202,6 @@ end)
 -- INTERRUPTED. We match the target by NAME (the event gives it directly), which
 -- avoids GUID ambiguity and also covers pets/NPCs. Instant heals fire SENT then
 -- STOP back-to-back, so their flash is brief -- same as classic.
-local castTargetName = nil
 local castHLFrame = CreateFrame("Frame")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_SENT")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
