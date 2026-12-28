@@ -18,7 +18,7 @@
 -- This runs ALONGSIDE the classic HealBot panel and is OFF by default; /hbsec.
 
 HealBot_SecurePanel = HealBot_SecurePanel or {}
-HealBot_SecurePanel.VERSION = "v207-cast-lighten-shadow-fix"
+HealBot_SecurePanel.VERSION = "v208-instant-cast-0.5s-expiry"
 HealBot_SecurePanel.TESTMODE = false   -- Blizzard template proven click-safe; use the real engine
 HealBot_SecurePanel.TESTSPELL = "Малая волна исцеления"
 if DEFAULT_CHAT_FRAME then
@@ -53,6 +53,11 @@ local MAX = 40
 -- Declared here (before SyncVisual) so it is an upvalue there; the event frame
 -- that drives it is created near the bottom of the file.
 local castTargetName = nil
+-- For INSTANT casts there is no UNIT_SPELLCAST_STOP (that only fires for spells
+-- with a cast bar), so the highlight would stick. We give SENT a short expiry
+-- (~1 GCD); a real cast bar fires UNIT_SPELLCAST_START, which cancels the expiry
+-- so the bar stays lit until STOP. Cleared in SyncVisual when it lapses.
+local castTargetExpiry = nil
 -- Plan A (tainted overlay): the SecureGroupHeader children are PROTECTED, so
 -- their click binds cannot be updated when the roster reflows mid-combat (a bar
 -- re-pointed from raid10 to raid15 keeps its old bind -> stale heals). Classic
@@ -848,8 +853,13 @@ local function SyncVisual(vb, secureBtn)
 
     -- Cast highlight (classic look): the unit I'm currently casting on reads
     -- slightly LIGHTER for the whole cast. Blend the current fill toward white
-    -- while this bar's name matches the cast target (set by UNIT_SPELLCAST_SENT,
-    -- cleared on STOP/FAIL). Matched by name so it also works for pets/NPCs.
+    -- while this bar's name matches the cast target. Matched by name so it also
+    -- works for pets/NPCs. Instant casts fire no STOP, so the target carries a
+    -- short expiry (set on SENT, cleared on START) -- drop it once it lapses.
+    if castTargetName and castTargetExpiry and GetTime() > castTargetExpiry then
+        castTargetName = nil
+        castTargetExpiry = nil
+    end
     if castTargetName and vb._rawName == castTargetName then
         local r, g, b = vb.hb:GetStatusBarColor()
         vb.hb:SetStatusBarColor(r + (1 - r) * 0.45, g + (1 - g) * 0.45, b + (1 - b) * 0.45, 0.85)
@@ -3204,6 +3214,7 @@ end)
 -- STOP back-to-back, so their flash is brief -- same as classic.
 local castHLFrame = CreateFrame("Frame")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_SENT")
+castHLFrame:RegisterEvent("UNIT_SPELLCAST_START")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_FAILED")
 castHLFrame:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
@@ -3214,9 +3225,15 @@ castHLFrame:SetScript("OnEvent", function(self, event, unit, arg2, arg3, arg4)
         -- arg4 = target name ("Name" or "Name-Realm"); strip the realm.
         local name = arg4 and (arg4:gsub("^(.-)%-.*$", "%1")) or nil
         castTargetName = (name and name ~= "") and name or nil
+        -- Instant casts never fire STOP, so default to a short expiry; START (a
+        -- real cast bar) clears it so the highlight lasts until the cast lands.
+        castTargetExpiry = castTargetName and (GetTime() + 0.5) or nil
+    elseif event == "UNIT_SPELLCAST_START" then
+        castTargetExpiry = nil
     else
         -- STOP/FAILED/INTERRUPTED: the cast ended, drop the highlight.
         castTargetName = nil
+        castTargetExpiry = nil
     end
 end)
 
